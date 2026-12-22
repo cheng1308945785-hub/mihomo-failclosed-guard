@@ -1,0 +1,10 @@
+# 防止误提交个人订阅配置、密钥与临时文件
+*.yaml
+*.yml
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+node_modules/
+backups/
+secrets/
