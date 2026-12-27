@@ -12,7 +12,7 @@
 .EXAMPLE
   .\browser-killswitch.ps1 -Action Status
   .\browser-killswitch.ps1 -Action Enable
-  .\browser-killswitch.ps1 -Action Enable -BrowserPath "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+  .\browser-killswitch.ps1 -Action Enable -BrowserPath "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
   .\browser-killswitch.ps1 -Action Disable
 #>
 
@@ -23,7 +23,7 @@ param(
     [string]$Action = "Status",
 
     [Parameter(Mandatory = $false)]
-    [string]$BrowserPath = "C:\Program Files\Google\Chrome\Application\chrome.exe",
+    [string]$BrowserPath = (Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"),
 
     [Parameter(Mandatory = $false)]
     [string]$RulePrefix = "ClashVerge-FailClosed-"
@@ -175,6 +175,6 @@ if ($Action -eq "Enable") {
 
     Write-Output ("已为 [" + $BrowserPath + "] 启用物理网卡防直连保护，共生效 " + $createdRuleNames.Count + " 条出站阻断规则。")
     Write-Output ("已锁定的物理网卡: " + (($physAdapters | ForEach-Object { $_.Name }) -join ", "))
-    Write-Output "说明：Clash Verge TUN (Mihomo 网卡) 和 127.0.0.1 本地代理不受影响；一旦梯子崩溃或退出，该浏览器将立即物理断网。"
+    Write-Output "说明：Clash Verge TUN (Mihomo 网卡) 和回环代理不受影响。请在新增物理网卡后检查规则覆盖范围。"
     exit 0
 }

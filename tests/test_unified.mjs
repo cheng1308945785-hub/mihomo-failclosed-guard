@@ -1,89 +1,269 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
+import { spawnSync } from "node:child_process";
 
-const source = fs.readFileSync(path.resolve(import.meta.dirname, "../scripts/unified-mihomo.js"), "utf8");
-const sandbox = {};
-vm.createContext(sandbox);
-vm.runInContext(source, sandbox, { filename: "unified-mihomo.js" });
-assert.equal(typeof sandbox.main, "function");
-const main = (input) => JSON.parse(JSON.stringify(sandbox.main(input, "test")));
+const source = fs.readFileSync(new URL("../scripts/unified-mihomo.js", import.meta.url), "utf8");
+const CORE = "🛡️ 核心账号", MAIN = "🚀 海外统一出口", JP = "🇯🇵 日本自动故障转移", OTHER = "🌍 其他海外节点";
+const US = "🇺🇸 美国自动故障转移", SG = "🇸🇬 新加坡自动故障转移";
+const HK = "🇭🇰 香港自动故障转移", TW = "🇹🇼 台湾自动故障转移";
+const group = (cfg, name) => cfg["proxy-groups"].find(g => g.name === name);
+const http = (name, port, extra = {}) => ({ name, type: "http", server: "node.example", port, ...extra });
+const udp = (name, port) => http(name, port, {type: "socks5", udp: true});
+const a = http("JP01", 8001), b = udp("JP_02", 8002), c = udp("东京 03", 8003);
+const d = http("大阪 04", 8004), us = udp("USA01", 8005);
+const cases = new Map();
 
-const jpNodes = ["🇯🇵 日本 01", "🇯🇵 日本 02", "🇯🇵 日本 03", "🇯🇵 日本 04"];
-const proxies = [...jpNodes, "🇺🇸 美国 01", "🇭🇰 香港 01", "剩余流量：100 GB", "套餐到期：2027-01-01"].map((name) => ({ name, type: "trojan" }));
-
-// 1. Auto-discovery caps failover pool, filters junk nodes, removes airport bundled rules, zero DIRECT
-{
-  const out = main({
-    proxies,
-    "proxy-groups": [{ name: "OldGroup", type: "select", proxies: ["DIRECT"] }],
-    "rule-providers": { legacy: { type: "http" } },
-    rules: ["DST-PORT,3478,OldGroup", "DOMAIN-KEYWORD,stun,OldGroup", "MATCH,DIRECT"],
-    dns: { "proxy-server-nameserver": ["https://custom-doh.example/dns-query"] },
-  });
-  assert.deepEqual(out["proxy-groups"][1].proxies, ["🇯🇵 日本 01", "🇯🇵 日本 02", "🇯🇵 日本 03"]);
-  assert.equal(out["proxy-groups"][1].type, "fallback");
-  assert.equal(out["rule-providers"].legacy, undefined);
-  assert.ok(out["proxy-groups"].every((g) => !g.proxies.includes("DIRECT") && g["empty-fallback"] === "REJECT"));
-  assert.ok(out["proxy-groups"][2].proxies.includes("🇺🇸 美国 01"));
-  assert.ok(!out["proxy-groups"][2].proxies.some((n) => n.includes("剩余流量") || n.includes("套餐到期")));
-  assert.deepEqual(out.dns["proxy-server-nameserver"], ["https://custom-doh.example/dns-query"]);
-  assert.ok(out.dns.nameserver.every((ns) => ns.endsWith("#🚀 出口选择")));
-  assert.ok("cloudflare-dns.com" in out.hosts && !("hosts" in out.dns));
-  assert.equal(out.rules[out.rules.length - 1], "MATCH,🚀 出口选择");
+function build(proxies, fields = {}, options = {}) {
+  const sandbox = {};
+  vm.runInNewContext(source, sandbox, { filename: "unified-mihomo.js" });
+  Object.assign(sandbox.USER_CONFIG, options);
+  const input = { proxies, mode: "direct", rules: ["MATCH,DIRECT"], ...fields };
+  const out = JSON.parse(JSON.stringify(sandbox.main(input, "test")));
+  assert.equal(out.mode, "rule");
+  assert.equal(out.rules.at(-1), "MATCH,REJECT");
+  assert.deepEqual(out["proxy-providers"], {});
+  assert.equal(out.ipv6,false);
+  assert.equal(out.dns.ipv6,false);
+  for (const g of out["proxy-groups"]) {
+    assert.equal(g["empty-fallback"], "REJECT");
+    assert.ok(g.proxies.length && !g.proxies.includes("DIRECT"));
+    assert.ok(!g.use && !g["include-all"] && !g["include-all-providers"]);
+  }
+  // 所有代理规则都应紧跟完全相同的拒绝条件，避免继续匹配直连。
+  for (const [i,rule] of out.rules.entries()) {
+    for (const name of [CORE, MAIN]) {
+      if (rule.includes("," + name)) assert.equal(out.rules[i+1],rule.replace(","+name,",REJECT"));
+    }
+  }
+  if (!group(out,CORE)) assert.ok(!JSON.stringify(out).includes(CORE));
+  return out;
+}
+function lock(out) {
+  assert.deepEqual(out.proxies, []);
+  assert.deepEqual(out["rule-providers"], {});
+  assert.equal(out["proxy-groups"].length, 1);
+  const [g] = out["proxy-groups"];
+  assert.deepEqual(g.proxies, ["REJECT"]);
+  assert.ok(out.dns.nameserver.every(ns => ns.endsWith("#" + g.name)));
+  assert.doesNotMatch(JSON.stringify(out), /dialer-proxy|missing-hop|rule-set:/);
+  return out;
 }
 
-// 2. Insufficient target-region nodes -> valid REJECT lockdown config + lockdown DNS
-{
-  const out = main({ proxies: [{ name: "🇯🇵 日本 01", type: "ss" }, { name: "🇺🇸 美国 01", type: "ss" }], rules: ["MATCH,DIRECT"] });
-  assert.equal(out.rules[out.rules.length - 1], "MATCH,REJECT");
-  assert.deepEqual(out["proxy-groups"], [{ name: "🚀 出口选择 (🔒已锁死-可用节点不足)", type: "select", "empty-fallback": "REJECT", proxies: ["REJECT"] }]);
-  assert.ok(out.dns.nameserver.every((ns) => !ns.includes("#DIRECT") && ns.includes("已锁死")));
-}
+const normal = build([us,d,c,b,a], {
+  "proxy-groups": [{name:"Old",type:"select",proxies:["DIRECT"]}],
+  "rule-providers": {legacy:{}}, listeners: [{proxy:"DIRECT"}], tunnels: ["unused"],
+  "sub-rules": {old:["MATCH,DIRECT"]}, dns: {"proxy-server-nameserver":["missing-hop"]},
+});
+cases.set("normal", normal);
+assert.deepEqual(normal["proxy-groups"].map(g => g.name), [MAIN, JP, OTHER]);
+assert.equal(group(normal,CORE), undefined);
+assert.deepEqual(group(normal,MAIN).proxies, [JP,OTHER]);
+assert.deepEqual(group(normal,OTHER).proxies, [us.name,d.name]);
+assert.equal(normal.listeners, undefined);
+assert.equal(normal["sub-rules"], undefined);
+assert.equal(normal.tunnels, undefined);
+assert.equal(normal["rule-providers"].legacy, undefined);
+assert.equal(normal.tun, undefined);
+assert.equal(build([a,b],{tun:{enable:true,"strict-route":false}}).tun["strict-route"], true);
+assert.equal(group(build([a,b]),OTHER), undefined);
+const fallback = group(normal,JP);
+assert.deepEqual(fallback.proxies, [b.name,c.name,a.name]);
+assert.equal(fallback.type,"fallback");
+assert.equal(fallback.lazy,false);
+assert.equal(fallback["expected-status"],"204");
+assert.equal(fallback.interval,180);
+assert.equal(fallback.timeout,3000);
+assert.equal(fallback.url,"https://www.gstatic.com/generate_204");
+assert.deepEqual(group(build([a,b,c,d,us]),JP),fallback);
+assert.deepEqual(group(build([a,b,c],{}, {jpNodePool:[c.name,a.name], allowAutoJpDiscovery:false}),JP).proxies,[c.name,a.name]);
 
-// 3. Browser-scoped WebRTC/STUN only (no global STUN/3478 hijack)
-{
-  const out = main({ proxies, rules: ["DOMAIN-KEYWORD,stun,DIRECT", "DST-PORT,3478,DIRECT"] });
-  assert.ok(out.rules.some((r) => r.startsWith("AND,((PROCESS-NAME,chrome.exe),")));
-  assert.ok(!out.rules.some((r) => /^(?:DOMAIN-KEYWORD,(?:stun|turn)|DST-PORT,(?:3478|5349|19302)),/.test(r)));
-  assert.ok(out.rules.some((r) => r.startsWith("AND,((NETWORK,UDP),(DST-PORT,443),")));
+// 默认所有需代理的新连接和海外 DNS 共用入口。
+assert.deepEqual(normal.rules.slice(-2),["MATCH,"+MAIN,"MATCH,REJECT"]);
+for (const key of ["DOMAIN-SUFFIX,google.com","DOMAIN-SUFFIX,chatgpt.com","DOMAIN-SUFFIX,qwen.ai",
+  "RULE-SET,ai_domain","RULE-SET,google_domain","PROCESS-NAME,Antigravity.exe","PROCESS-NAME,com.android.chrome"]) {
+  const i = normal.rules.indexOf(key + "," + MAIN);
+  assert.ok(i >= 0 && i+1 < normal.rules.indexOf("RULE-SET,cn_domain,DIRECT"),key);
 }
-
-// 4. Cross-platform Android TUN safety
-{
-  const withoutTun = main({ proxies });
-  assert.equal("tun" in withoutTun, false);
-  const withTun = main({ proxies, tun: { enable: true, "strict-route": false } });
-  assert.equal(withTun.tun["strict-route"], true);
+assert.ok(normal.rules.indexOf("RULE-SET,ai_domain,REJECT") < normal.rules.indexOf("RULE-SET,private_domain,DIRECT"));
+assert.ok(normal.rules.includes("RULE-SET,google_ip,REJECT,no-resolve"));
+assert.ok(normal.rules.includes("RULE-SET,telegram_ip,"+MAIN+",no-resolve"));
+assert.ok(normal.rules.includes("RULE-SET,github_domain,"+MAIN));
+assert.ok(normal.rules.includes("RULE-SET,youtube_domain,"+MAIN));
+assert.ok(normal.rules.some(r => r.startsWith("AND,((PROCESS-NAME,chrome.exe),") && r.endsWith(MAIN)));
+assert.ok(!normal.rules.some(r => /^(DOMAIN-KEYWORD,(stun|turn)|DST-PORT,(3478|5349|19302)),/.test(r)));
+assert.ok(normal.rules.some(r => r.startsWith("AND,((NETWORK,UDP),(DST-PORT,443),") && r.endsWith(",REJECT")));
+assert.ok(normal.dns.nameserver.every(ns => ns.endsWith("#"+MAIN)));
+const policy = normal.dns["nameserver-policy"];
+for (const k of ["+.google.com","+.qwen.ai","rule-set:ai_domain","rule-set:google_domain"]) {
+  assert.ok(policy[k].every(v => v.endsWith("#"+MAIN)));
 }
+assert.doesNotMatch(normal.dns["fake-ip-filter"].join(" "),/google|ytimg|youtube/i);
+assert.ok(normal.dns["fake-ip-filter"].includes("rule-set:private_domain"));
+assert.ok(!JSON.stringify(normal).includes("missing-hop"));
 
-// 5. Fake-IP filter stays clean of Google/YouTube
-{
-  const out = main({ proxies });
-  const filter = out.dns["fake-ip-filter"].join(" ").toLowerCase();
-  assert.ok(!filter.includes("google") && !filter.includes("youtube") && !filter.includes("ytimg"));
-  assert.ok(filter.includes("*.lan") && filter.includes("pool.ntp.org") && filter.includes("rule-set:private_domain"));
+// 各地区只在本地池内切换。默认地区在最前，其余组按需检测。
+const american = [http("US 01",8100), us];
+const taiwan = [http("台湾01",8401),udp("TW02",8402)];
+const all = [a,b,c,...american,http("SG01",8201),udp("狮城02",8202),
+  http("香港01",8301),http("HKG02",8302),...taiwan];
+const five = build(all);
+cases.set("five-regions",five);
+assert.deepEqual(group(five,MAIN).proxies,[JP,US,SG,HK,TW]);
+assert.equal(group(five,OTHER),undefined);
+assert.deepEqual(build(all.slice().reverse()),five);
+for (const name of [JP,US,SG,HK,TW]) {
+  const g=group(five,name);
+  assert.equal(g.type,"fallback");
+  assert.equal(g.hidden,true);
+  assert.equal(g.lazy,name!==JP);
+  assert.equal(g.interval,180);
+  assert.equal(g["expected-status"],"204");
+  assert.equal(g.proxies.length,name===JP?3:2);
 }
+assert.deepEqual(group(five,US).proxies,[us.name,"US 01"]);
+assert.deepEqual(group(build(all,{}, {preferUDP:false}),US).proxies,["US 01",us.name]);
+const useUS=build(all,{}, {defaultRegion:"US",maxFailoverNodes:2});
+assert.deepEqual(group(useUS,MAIN).proxies,[US,JP,SG,HK,TW,OTHER]);
+assert.equal(group(useUS,US).lazy,false);
+assert.equal(group(useUS,JP).lazy,true);
+assert.deepEqual(group(useUS,JP).proxies,[b.name,c.name]);
+cases.set("us-default",useUS);
+assert.deepEqual(group(build(all,{}, {minFailoverNodes:3}),MAIN).proxies,[JP,US,SG,HK,TW]);
+cases.set("primary-short",lock(build([a,...american])));
+lock(build(all,{}, {defaultRegion:"ZZ"}));
+lock(build([a,b],{}, {minFailoverNodes:3}));
+lock(build([a,b],{}, {minJpNodes:3}));
+const single=build([a,b,taiwan[0],http("US-JP 01",8500)]);
+assert.deepEqual(group(single,MAIN).proxies,[JP,OTHER]);
+assert.deepEqual(group(single,OTHER).proxies,["US-JP 01",taiwan[0].name]);
+assert.equal(group(single,TW),undefined);
+cases.set("sparse",single);
+const alias=build([a,b,taiwan[0],http("Taipei 02","8401",{server:"NODE.EXAMPLE."})]);
+assert.equal(group(alias,TW),undefined);
+assert.equal(group(alias,OTHER).proxies.length,2);
+const customPool=build([a,b,http("Spare",8510),http("JP-US",8511),us],{},{
+  jpNodePool:["JP-US",us.name,"Spare",a.name],allowAutoJpDiscovery:false,
+});
+assert.deepEqual(group(customPool,JP).proxies,["Spare",a.name]);
+const customPattern=build([http("LabA",8520),http("LabB",8521),http("Lab-US",8522),http("US-JP",8523),us],{}, {autoRegionRegex:/Lab/g});
+assert.deepEqual(group(customPattern,JP).proxies,["LabA","LabB"]);
+assert.equal(group(customPattern,US),undefined);
 
-// 6. Nested dialer-proxy group sanitization (fixes dangling ref when inner group only had DIRECT)
-{
-  const input = {
-    proxies: [
-      { name: "🇯🇵 日本 01", type: "ss", "dialer-proxy": "GroupA" },
-      { name: "🇯🇵 日本 02", type: "ss" },
-    ],
-    "proxy-groups": [
-      { name: "GroupA", type: "select", proxies: ["GroupB"] },
-      { name: "GroupB", type: "select", proxies: ["DIRECT"] },
-    ],
-  };
-  const out = main(input);
-  const groupB = out["proxy-groups"].find((g) => g.name === "GroupB");
-  const groupA = out["proxy-groups"].find((g) => g.name === "GroupA");
-  assert.ok(groupA && groupB, "Nested dialer groups must not leave dangling reference");
-  assert.deepEqual(groupB.proxies, ["REJECT"]);
-  assert.equal(groupB["empty-fallback"], "REJECT");
+// 可选锁区独立于日常选择。指定地区无法成组时仅拒绝核心流量。
+const split=build(all,{}, {lockCoreAccounts:true});
+assert.deepEqual(group(split,CORE).proxies,[JP]);
+assert.deepEqual(group(split,MAIN),group(five,MAIN));
+assert.deepEqual(split,build(all,{}, {unifiedExit:false}));
+for (const key of ["DOMAIN-SUFFIX,google.com","DOMAIN-SUFFIX,chatgpt.com","RULE-SET,ai_domain",
+  "RULE-SET,google_domain","PROCESS-NAME,Antigravity.exe","PROCESS-NAME,com.android.chrome"]) {
+  assert.ok(split.rules.includes(key+","+CORE));
 }
+assert.ok(split.rules.includes("RULE-SET,google_ip,"+CORE+",no-resolve"));
+assert.ok(split.rules.some(r=>r.startsWith("AND,((PROCESS-NAME,chrome.exe),") && r.endsWith(CORE)));
+assert.ok(split.rules.includes("RULE-SET,github_domain,"+MAIN));
+assert.ok(split.rules.includes("RULE-SET,youtube_domain,"+MAIN));
+assert.ok(split.dns.nameserver.every(ns=>ns.endsWith("#"+MAIN)));
+for (const k of ["+.google.com","+.qwen.ai","rule-set:ai_domain","rule-set:google_domain"]) {
+  assert.ok(split.dns["nameserver-policy"][k].every(v=>v.endsWith("#"+CORE)));
+}
+cases.set("core-locked",split);
+const pinned=build(all,{}, {lockCoreAccounts:true,coreRegion:"SG"});
+assert.deepEqual(group(pinned,CORE).proxies,[SG]);
+assert.equal(group(pinned,SG).lazy,true);
+cases.set("independent-core",pinned);
+const missing=build([a,b,taiwan[0]],{}, {lockCoreAccounts:true,coreRegion:"TW"});
+assert.deepEqual(group(missing,CORE).proxies,["REJECT"]);
+assert.deepEqual(group(missing,MAIN).proxies,[JP,OTHER]);
+assert.ok(missing.rules.includes("RULE-SET,ai_domain,"+CORE));
+cases.set("missing-core",missing);
 
-console.log("All open-source unified-mihomo.js tests passed.");
+// 名称、出站类型、端点和端口准入。
+const bad = ["direct","DIRECT","pass","reject","reject-drop","compatible","dns","rematch","unknown","",null]
+  .map((type,i)=>http("JP bad"+i,9000+i,{type}));
+for (const server of [""," ",null,"invalid host","bad:port","-host.example","localhost","bad..example","::","::1","999.999.999.999","http://node.example"]) {
+  bad.push(http("JP bad"+bad.length,9001,{server}));
+}
+for (const port of [0,65536,-1,1.5,"2x","",true,null,undefined]) bad.push(http("JP bad"+bad.length,port));
+for (const name of ["DIRECT","GLOBAL","REJECT","PASS-RULE","__proto__","JP 剩余流量","套餐到期",MAIN,CORE,OTHER,JP,US,SG,HK,TW]) bad.push(http(name,9999));
+const filtered=build([...bad,a,b]);
+assert.deepEqual(filtered.proxies.map(p=>p.name),[a.name,b.name]);
+cases.set("filtered",filtered);
+cases.set("alias-direct",lock(build([a,{name:"JP other",type:"direct",udp:true}])));
+cases.set("same-endpoint",lock(build([a,http("JP next","8001",{server:"NODE.EXAMPLE."})])));
+assert.deepEqual(group(build([a,b,udp("JP00",8001)]),JP).proxies,["JP00",b.name]);
+// RFC 3849 文档专用网段。压缩写法不能用来重复计数。
+lock(build([{...a,server:"2001:db8::2"},{...b,server:"2001:db8:0:0:0:0:0:02",port:a.port}]));
+cases.set("duplicate-name",lock(build([a,b,{...b,port:9999}])));
+assert.ok(!group(build([a,b,http("US-JP 03",9001)]),JP).proxies.includes("US-JP 03"));
+for (const [region,labels] of [["JP",["JP01","JP_02","东京","大阪","Japan05","東京"]],
+  ["US",["US01","美西","美国","Los Angeles","SFO02"]],["SG",["SG01","新加坡","狮城","Singapore02"]],
+  ["HK",["HK01","香港","HKG02","Hong Kong","🇭🇰 03"]],["TW",["TW01","台湾","臺灣","Taipei","台北","🇹🇼 02"]]]) {
+  const cfg=build(labels.map((n,i)=>http(n,9100+i)),{}, {preferredRegion:region,maxAutoFailoverNodes:10});
+  assert.deepEqual(cfg["proxy-groups"].find(g=>g.type==="fallback").proxies,labels.slice().sort());
+  cases.set("region-"+region,cfg);
+}
+const custom = build([a,b], {mode:"global"}, {enableAdBlock:false,blockGoogleQuic:false,strictBrowserWebRtc:false,extraProxyProcesses:["forced.exe"]});
+assert.equal(custom["rule-providers"].ads_domain,undefined);
+assert.ok(!custom.rules.some(r=>/ads_domain|DST-PORT,3478|DST-PORT,443/.test(r)));
+assert.ok(custom.rules.includes("PROCESS-NAME,forced.exe,"+MAIN));
+assert.ok(custom.rules.includes("PROCESS-NAME,forced.exe,REJECT"));
+const providers = {"proxy-providers":{demo:{type:"inline",payload:[a,b,c]}}};
+const providerOnly=lock(build([],providers));
+assert.match(providerOnly["proxy-groups"][0].name,/proxy-providers/);
+cases.set("provider-only",providerOnly);
+cases.set("mixed-profile",build([a,b],providers));
+cases.set("empty",lock(build([])));
+
+// 节点本身也能作为 dialer。嵌套组不保留 DIRECT、动态扩展或绕过规则的入口。
+const hop=http("Transit", 9200);
+const via = (p,ref) => ({...p,"dialer-proxy":ref});
+const chain = {"proxy-groups":[
+  {name:"Outer",type:"select",proxies:["Inner","DIRECT"],"include-all":true},
+  {name:"Inner",type:"fallback",proxies:["DIRECT",hop.name],use:["missing-hop"]},
+]};
+const nested=build([via(a,"Outer"),b,hop],chain);
+assert.deepEqual(group(nested,"Inner").proxies,[hop.name]);
+assert.equal(group(nested,"Inner").lazy,true);
+assert.deepEqual(group(nested,"Outer").proxies,["Inner"]);
+assert.ok(group(nested,"Outer").hidden && group(nested,"Inner").hidden);
+assert.equal(nested.proxies.find(p=>p.name===a.name)["dialer-proxy"],"Outer");
+cases.set("nested",nested);
+const directHop=build([via(a,hop.name),b,hop]);
+assert.equal(directHop.proxies.find(p=>p.name===a.name)["dialer-proxy"],hop.name);
+cases.set("node-hop",directHop);
+cases.set("missing-hop",lock(build([via(a,"missing-hop"),b])));
+cases.set("node-cycle",lock(build([via(a,b.name),via(b,a.name)])));
+cases.set("group-cycle",lock(build([via(a,"Outer"),b],{"proxy-groups":[
+  {name:"Outer",type:"select",proxies:["Inner"]},{name:"Inner",type:"select",proxies:["Outer"]}]})));
+cases.set("unsafe-chain",lock(build([via(a,"Outer"),b],chain)));
+cases.set("lockdown",lock(build([via(a,"Outer"),hop],{
+  ...chain, ...providers, tun:{enable:true,"route-address-set":["missing-hop"]},
+  dns:{"proxy-server-nameserver":["missing-hop"]}, listeners:[{proxy:"missing-hop"}],
+  "sub-rules":{old:["MATCH,missing-hop"]}, "rule-providers":{old:{}}, profile:{"store-selected":true},
+})));
+console.log("v2.2 JS regression checks passed.");
+
+// 可选的真实内核校验。所有节点均为保留的示例域名，不读取用户配置。
+const coreFlag = process.argv.indexOf("--core");
+if (coreFlag !== -1) {
+  const core=process.argv[coreFlag+1];
+  assert.ok(core && fs.existsSync(core),"--core requires an executable path");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"guard-check-"));
+  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^CLASH_/i.test(k)));
+  try {
+    for (const [label,cfg] of cases) {
+      const file = path.join(dir,label+".json");
+      fs.writeFileSync(file,JSON.stringify(cfg));
+      const result=spawnSync(path.resolve(core),["-t","-d",dir,"-f",file],{env,cwd:dir,encoding:"utf8",windowsHide:true,timeout:15000});
+      if(result.error) throw result.error;
+      assert.equal(result.status,0,label+" "+result.stdout+" "+result.stderr);
+      console.log("PASS",label);
+    }
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true,maxRetries:3});
+  }
+  console.log(cases.size+" real Mihomo configuration checks passed.");
+}

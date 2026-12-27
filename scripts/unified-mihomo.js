@@ -1,54 +1,54 @@
-/* ============================================================================
- * Mihomo Fail-Closed Guard (v2.0) —— 跨端统一防直连全局覆写脚本
- * 适用客户端：
- *   - PC：Clash Verge Rev / Mihomo Party (Mihomo 内核)
- *   - Android：Bettbox / FlClash (Mihomo 内核，支持在线订阅自动更新)
- *
- * 核心特性：
- *   1. 全策略组 0 DIRECT + 显式 empty-fallback: REJECT，节点全挂宁断网不回退国内
- *   2. 节点缺失/改名低于阈值时，自动返回合法的 MATCH,REJECT 锁死配置（连 DNS 一起掐断）
- *   3. 彻底解耦机场自带规则，统一采用 MetaCubeX 官方 .mrs 二进制规则集（加载 <5ms、低内存）
- *   4. 绝不误伤国内软件：废除全局 STUN/3478 劫持，仅对浏览器进程锁定 WebRTC
- *   5. 跨端零冲突：绝不从零创建 config.tun，保护 Android VpnService 正常运行
- * ============================================================================ */
+/* Mihomo Fail-Closed Guard v2.2 · Windows / Android 共用全局覆写
+ * 日常只切换「🚀 海外统一出口」。各地区独立故障转移，默认地区不足时拒绝外网。
+ * 仅处理内联 proxies。代理规则紧跟同条件 REJECT，防止 UDP 继续匹配直连。
+ */
+var REGION_PATTERNS = {
+  JP: /日本|东京|東京|大阪|埼玉|福冈|福岡|名古屋|札幌|横滨|沪日|深日|🇯🇵|(?:^|[^a-z])(?:jp|jpn|japan|tokyo|osaka|nrt|kix|tyo|fukuoka|nagoya)(?![a-z])/i,
+  US: /美国|美國|美西|美东|美東|洛杉矶|洛杉磯|西雅图|纽约|紐約|硅谷|圣何塞|旧金山|🇺🇸|(?:^|[^a-z])(?:us|usa|united[ _-]*states|los[ _-]*angeles|new[ _-]*york|seattle|lax|sfo|sjc|nyc)(?![a-z])/i,
+  SG: /新加坡|狮城|獅城|新国|新國|🇸🇬|(?:^|[^a-z])(?:sg|sgp|singapore)(?![a-z])/i,
+  HK: /香港|港岛|港島|九龙|九龍|深港|沪港|🇭🇰|(?:^|[^a-z])(?:hk|hkg|hong[ _-]*kong|kowloon)(?![a-z])/i,
+  TW: /台湾|台灣|臺灣|台北|臺北|台中|臺中|高雄|新北|🇹🇼|(?:^|[^a-z])(?:tw|twn|tpe|taiwan|taipei|kaohsiung)(?![a-z])/i,
+};
+var REGION_NAMES = {
+  JP: "🇯🇵 日本自动故障转移", US: "🇺🇸 美国自动故障转移", SG: "🇸🇬 新加坡自动故障转移",
+  HK: "🇭🇰 香港自动故障转移", TW: "🇹🇼 台湾自动故障转移",
+};
+var REGIONS = Object.keys(REGION_NAMES);
 
 var USER_CONFIG = {
-  // 1. 优先进入故障转移池的节点白名单（按从上到下优先级排序，每行末尾请保留逗号）
-  //    - 如果你想严格锁死自己机场的 2~3 个指定节点，把节点名填进这里，并把下面的 allowAutoJpDiscovery 改为 false。
-  //    - 如果你想开箱即用，保持为空并开启 allowAutoJpDiscovery: true，脚本会自动识别订阅里的目标地区节点。
-  jpNodePool: [
-    // "🇯🇵 日本 01",
-    // "🇯🇵 日本 02",
-    // "🇯🇵 日本 03",
-  ],
+  // 1. 第一次加载时首选地区。可选 JP / US / SG / HK / TW。
+  defaultRegion: "JP",
 
-  // 2. 自动发现目标地区节点的正则（默认匹配日本节点；想改美国/新加坡只需改正则）
-  autoRegionRegex: /日本|🇯🇵|\bJapan\b|\bJP\b|Tokyo|Osaka/i,
+  // 2. 默认所有代理规则共用一个入口。打开 lockCoreAccounts 即可固定 Google / AI 等核心流量。
+  unifiedExit: true,
+  lockCoreAccounts: false,
+  coreRegion: "JP",
 
-  // 3. 是否自动收集符合 autoRegionRegex 的节点进入故障转移池（开箱即用默认 true；严格白名单可改 false）
-  allowAutoJpDiscovery: true,
+  // 3. 仅默认地区不足时全局锁死。其他地区至少两个端点才建立自动组。
+  minFailoverNodes: 2,
+  maxFailoverNodes: 3,
+  preferUDP: true,
 
-  // 4. 自动发现时最多收入几个节点进入故障转移池（避免塞入过多节点，建议 3~5）
-  maxAutoFailoverNodes: 3,
+  // 4. 可选的默认地区白名单，顺序优先。保留旧字段名，按当前默认地区生效。
+  jpNodePool: [],
+  allowAutoJpDiscovery: true,   // false 时默认地区仅使用白名单
+  autoRegionRegex: null,       // 自定义默认地区匹配；跨地区歧义名称仍留给手选
 
-  // 5. 故障转移池最少需要几个有效节点（默认 2 以保证真备胎；不足则自动触发 REJECT 锁死配置）
-  minJpNodes: 2,
-
-  // 6. 功能开关
+  // 5. 功能开关
   enableAdBlock: true,         // 开启 MetaCubeX 官方去广告 (.mrs)
   disableIpv6: true,           // 关闭 IPv6，防止国内宽带/5G 原生 IPv6 旁路直连泄漏
   blockGoogleQuic: true,       // 阻断 Google UDP/443 (QUIC)，防止浏览器绕过代理
   strictBrowserWebRtc: true,   // 仅对浏览器锁定 WebRTC/STUN，不误伤国内远控/语音/会议/国服游戏
 
-  // 7. MetaCubeX 官方 .mrs 规则集镜像源（支持替换为其他 jsDelivr / GitHub 镜像）
+  // 6. MetaCubeX 官方 .mrs 规则集镜像源（支持替换为其他 jsDelivr / GitHub 镜像）
   mrsMirrorBase: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo",
 
-  // 8. 经确认可在国内直连拉取的机场订阅域名（可选；国内被墙的订阅域名请勿填入此处，走代理更新即可）
+  // 7. 经确认可在国内直连拉取的机场订阅域名（可选；国内被墙的订阅域名请勿填入此处，走代理更新即可）
   directSubDomains: [
     // "sub.example.com",
   ],
 
-  // 9. 需要锁定 WebRTC/STUN 的桌面浏览器进程名
+  // 8. 需要锁定 WebRTC/STUN 的桌面浏览器进程名
   browserProcesses: [
     "chrome.exe",
     "msedge.exe",
@@ -56,16 +56,16 @@ var USER_CONFIG = {
     "firefox.exe",
   ],
 
-  // 10. 强制走代理出口的桌面进程名（按需增删）
+  // 9. 强制走代理出口的桌面进程名（按需增删）
   extraProxyProcesses: [
     "Antigravity.exe",
     "language_server.exe",
   ],
 
-  // 11. 强制直连的桌面进程名（正常远控/语音/国服游戏已原生直连，此处仅作应急扩展）
+  // 10. 强制直连的桌面进程名（正常远控/语音/国服游戏已原生直连，此处仅作应急扩展）
   extraDirectProcesses: [],
 
-  // 12. Android 端强制走代理的 Google 核心包名（Windows 端会自动忽略，跨端安全共用）
+  // 11. Android 端强制走代理的 Google 核心包名（Windows 端会自动忽略，跨端安全共用）
   androidGooglePackages: [
     "com.google.android.gms",
     "com.google.android.gsf",
@@ -82,15 +82,16 @@ var USER_CONFIG = {
     "com.google.android.webview",
   ],
 
-  // 13. 故障转移健康检查参数
+  // 12. 故障转移健康检查参数
   fallbackUrl: "https://www.gstatic.com/generate_204",
-  fallbackInterval: 120,
+  fallbackInterval: 180,
   fallbackTimeout: 3000,
 };
 
-var MAIN_GROUP = "🚀 出口选择";
-var LOCKDOWN_GROUP = "🚀 出口选择 (🔒已锁死-可用节点不足)";
-var JP_GROUP = "🇯🇵 优先故障转移";
+var CORE_GROUP = "🛡️ 核心账号";
+var MAIN_GROUP = "🚀 海外统一出口";
+var LOCKDOWN_GROUP = "🔒 默认地区可用节点不足";
+var PROVIDER_LOCK = "🔒 需要内联 proxies，无法展开 proxy-providers";
 var OTHER_GROUP = "🌍 其他海外节点";
 
 var PRIVATE_RULES = [
@@ -101,8 +102,6 @@ var PRIVATE_RULES = [
   "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
   "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
   "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-  "RULE-SET,private_domain,DIRECT",
-  "RULE-SET,private_ip,DIRECT,no-resolve",
 ];
 
 function has(list, value) {
@@ -110,14 +109,17 @@ function has(list, value) {
 }
 
 function validProxyName(name) {
-  if (typeof name !== "string" || !name || /^(DIRECT|REJECT|REJECT-DROP|PASS|COMPATIBLE)$/i.test(name)) return false;
+  if (typeof name !== "string" || !name.trim() || name !== name.trim() || /[\x00-\x1f]/.test(name)) return false;
+  if (/^(DIRECT|REJECT|REJECT-DROP|PASS|PASS-RULE|COMPATIBLE|GLOBAL|DNS|RE-MATCH|REMATCH|__proto__|constructor|prototype)$/i.test(name)) return false;
+  if (has([CORE_GROUP, MAIN_GROUP, OTHER_GROUP, LOCKDOWN_GROUP, PROVIDER_LOCK], name)) return false;
+  if (REGIONS.some(function (r) { return REGION_NAMES[r] === name; })) return false;
   return !/(剩余流量|套餐到期|官网|防失联|大量节点|通知|公告|手动更新|重置|续费|测试节点|维护)/i.test(name);
 }
 
 function copyObject(value) {
   var out = {};
   if (!value || typeof value !== "object") return out;
-  Object.keys(value).forEach(function (key) { out[key] = value[key]; });
+  Object.keys(value).forEach(function (key) { if (key !== "__proto__") out[key] = value[key]; });
   return out;
 }
 
@@ -146,197 +148,297 @@ function makeProviders() {
   return out;
 }
 
-function buildRules() {
+var CORE_DOMAINS = [
+  "google.com", "googleapis.com", "googleapis.cn", "gstatic.com", "googleusercontent.com",
+  "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "anthropic.com", "claude.ai",
+  // 这些域名同时出现在 AI 和 CN 集合。冷启动时也优先保护。
+  "kimi.ai", "lovart.ai", "minimax.io", "moonshot.ai", "qoder.com", "qwen.ai", "qwenlm.ai",
+];
+
+function buildRules(coreTarget) {
   var rules = [];
-  USER_CONFIG.directSubDomains.forEach(function (d) { rules.push("DOMAIN," + d + ",DIRECT"); });
+  // Mihomo 会跳过不支持 UDP 的出口。紧邻的同条件拒绝必须排在所有后续直连规则之前。
+  function protect(match, group, flags) {
+    rules.push(match + "," + group + (flags || ""), match + ",REJECT" + (flags || ""));
+  }
   PRIVATE_RULES.forEach(function (r) { rules.push(r); });
   if (USER_CONFIG.enableAdBlock) rules.push("RULE-SET,ads_domain,REJECT");
-  USER_CONFIG.extraDirectProcesses.forEach(function (p) { rules.push("PROCESS-NAME," + p + ",DIRECT"); });
-  USER_CONFIG.extraProxyProcesses.forEach(function (p) { rules.push("PROCESS-NAME," + p + "," + MAIN_GROUP); });
-  USER_CONFIG.androidGooglePackages.forEach(function (p) { rules.push("PROCESS-NAME," + p + "," + MAIN_GROUP); });
   rules.push("DST-PORT,853,REJECT");
   if (USER_CONFIG.blockGoogleQuic) {
     rules.push("AND,((NETWORK,UDP),(DST-PORT,443),(OR,((DOMAIN-SUFFIX,google.com),(DOMAIN-SUFFIX,googleapis.com),(DOMAIN-SUFFIX,gstatic.com),(DOMAIN-SUFFIX,youtube.com),(DOMAIN-SUFFIX,ytimg.com),(RULE-SET,google_domain)))),REJECT");
   }
+  USER_CONFIG.extraProxyProcesses.concat(USER_CONFIG.androidGooglePackages).forEach(function (p) {
+    protect("PROCESS-NAME," + p, coreTarget);
+  });
   if (USER_CONFIG.strictBrowserWebRtc) USER_CONFIG.browserProcesses.forEach(function (p) {
-    rules.push("AND,((PROCESS-NAME," + p + "),(OR,((DST-PORT,3478),(DST-PORT,5349),(DST-PORT,19302),(DOMAIN-KEYWORD,stun),(DOMAIN-KEYWORD,turn))))," + MAIN_GROUP);
+    protect("AND,((PROCESS-NAME," + p + "),(OR,((DST-PORT,3478),(DST-PORT,5349),(DST-PORT,19302),(DOMAIN-KEYWORD,stun),(DOMAIN-KEYWORD,turn))))", coreTarget);
   });
-  // 核心海外域名内联保底（冷启动远端 .mrs 未拉下时依然安全）
-  [
-    "DOMAIN-SUFFIX,google.com",
-    "DOMAIN-SUFFIX,googleapis.com",
-    "DOMAIN-SUFFIX,googleapis.cn",
-    "DOMAIN-SUFFIX,gstatic.com",
-    "DOMAIN-SUFFIX,googleusercontent.com",
-    "DOMAIN-SUFFIX,youtube.com",
-    "DOMAIN-SUFFIX,ytimg.com",
-    "DOMAIN-SUFFIX,openai.com",
-    "DOMAIN-SUFFIX,anthropic.com",
-    "DOMAIN-SUFFIX,claude.ai",
-    "DOMAIN-SUFFIX,github.com",
-    "DOMAIN-SUFFIX,telegram.org",
-  ].forEach(function (r) { rules.push(r + "," + MAIN_GROUP); });
-  ["google_domain", "google_ip", "ai_domain", "youtube_domain", "github_domain", "telegram_domain", "telegram_ip"].forEach(function (p) {
-    rules.push("RULE-SET," + p + "," + MAIN_GROUP + (p.slice(-3) === "_ip" ? ",no-resolve" : ""));
-  });
+  CORE_DOMAINS.forEach(function (d) { protect("DOMAIN-SUFFIX," + d, coreTarget); });
+  protect("RULE-SET,ai_domain", coreTarget);
+  // YouTube 网页随日常出口切换；已命中强制进程规则的应用优先使用对应出口。
+  ["youtube.com", "ytimg.com"].forEach(function (d) { protect("DOMAIN-SUFFIX," + d, MAIN_GROUP); });
+  protect("RULE-SET,youtube_domain", MAIN_GROUP);
+  protect("RULE-SET,google_domain", coreTarget);
+  protect("RULE-SET,google_ip", coreTarget, ",no-resolve");
+  USER_CONFIG.directSubDomains.forEach(function (d) { rules.push("DOMAIN," + d + ",DIRECT"); });
+  USER_CONFIG.extraDirectProcesses.forEach(function (p) { rules.push("PROCESS-NAME," + p + ",DIRECT"); });
+  ["github.com", "telegram.org"].forEach(function (d) { protect("DOMAIN-SUFFIX," + d, MAIN_GROUP); });
+  protect("RULE-SET,github_domain", MAIN_GROUP);
+  protect("RULE-SET,telegram_domain", MAIN_GROUP);
+  protect("RULE-SET,telegram_ip", MAIN_GROUP, ",no-resolve");
+  // 远程私有域名表也可能和保护列表重叠，不能让它抢在核心规则之前。
+  rules.push("RULE-SET,private_domain,DIRECT", "RULE-SET,private_ip,DIRECT,no-resolve");
   ["apple_cn_domain", "microsoft_cn_domain", "games_cn_domain"].forEach(function (p) { rules.push("RULE-SET," + p + ",DIRECT"); });
   ["steamcontent", "steamcloud", "steamcdn", "steamstatic"].forEach(function (k) { rules.push("DOMAIN-KEYWORD," + k + ",DIRECT"); });
-  rules.push("RULE-SET,cn_domain,DIRECT", "RULE-SET,cn_ip,DIRECT,no-resolve", "MATCH," + MAIN_GROUP);
+  rules.push("RULE-SET,cn_domain,DIRECT", "RULE-SET,cn_ip,DIRECT,no-resolve");
+  protect("MATCH", MAIN_GROUP);
   return rules;
 }
 
-function makeHosts(existingHosts) {
-  var out = copyObject(existingHosts);
-  out["dns.alidns.com"] = ["223.5.5.5", "223.6.6.6"];
-  out["doh.pub"] = ["1.12.12.12", "120.53.53.53"];
-  out["dns.cloudflare.com"] = ["1.1.1.1", "1.0.0.1"];
-  out["cloudflare-dns.com"] = ["1.1.1.1", "1.0.0.1"];
-  out["dns.google"] = ["8.8.8.8", "8.8.4.4"];
-  return out;
-}
-
-function makeDns(proxyServerNameserver, isLockdown) {
+function makeDns(lockName, coreTarget) {
   var direct = ["https://dns.alidns.com/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"];
-  var foreign = ["https://cloudflare-dns.com/dns-query#" + MAIN_GROUP, "https://dns.google/dns-query#" + MAIN_GROUP];
-  var baseFakeIpFilter = [
-    "*.lan", "*.local", "*.localhost", "localhost",
-    "time.*.com", "ntp.*.com", "+.pool.ntp.org",
-    "+.msftconnecttest.com", "+.msftncsi.com", "+.apple.com",
-    "*.xboxlive.com", "*.playstation.net", "*.nintendo.net",
-    "*.qq.com", "*.music.163.com",
-  ];
-  if (isLockdown) {
-    var lockPolicy = {};
-    USER_CONFIG.directSubDomains.forEach(function (d) { lockPolicy[d] = direct; });
-    var lockRejectDns = [
-      "https://cloudflare-dns.com/dns-query#" + LOCKDOWN_GROUP,
-      "https://dns.google/dns-query#" + LOCKDOWN_GROUP,
-    ];
-    return {
-      enable: true, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
-      "respect-rules": true, ipv6: !USER_CONFIG.disableIpv6, "use-hosts": true,
-      "use-system-hosts": false, "cache-algorithm": "arc",
-      "proxy-server-nameserver": proxyServerNameserver || direct,
-      "direct-nameserver": direct,
-      nameserver: lockRejectDns,
-      "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-      "nameserver-policy": lockPolicy,
-      "fake-ip-filter": baseFakeIpFilter,
-    };
+  function through(group) {
+    return ["https://cloudflare-dns.com/dns-query#" + group, "https://dns.google/dns-query#" + group];
   }
-  var policy = {
-    "rule-set:private_domain,cn_domain,apple_cn_domain,microsoft_cn_domain,games_cn_domain": direct,
-    "rule-set:google_domain,ai_domain,youtube_domain,github_domain,telegram_domain": foreign,
-  };
+  var nameservers = through(lockName || MAIN_GROUP);
+  var policy = {};
+  if (!lockName) {
+    var core = through(coreTarget);
+    CORE_DOMAINS.forEach(function (d) { policy["+." + d] = core; });
+    policy["rule-set:ai_domain"] = core;
+    policy["rule-set:youtube_domain"] = nameservers;
+    policy["rule-set:google_domain"] = core;
+    policy["rule-set:github_domain,telegram_domain"] = nameservers;
+    policy["rule-set:private_domain,cn_domain,apple_cn_domain,microsoft_cn_domain,games_cn_domain"] = direct;
+  }
   USER_CONFIG.directSubDomains.forEach(function (d) { policy[d] = direct; });
-  ["+.google.com", "+.googleapis.com", "+.gstatic.com", "+.youtube.com", "+.ytimg.com"].forEach(function (d) { policy[d] = foreign; });
   return {
     enable: true, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
     "respect-rules": true, ipv6: !USER_CONFIG.disableIpv6, "use-hosts": true,
     "use-system-hosts": false, "cache-algorithm": "arc",
-    "proxy-server-nameserver": proxyServerNameserver || direct,
-    "direct-nameserver": direct,
-    nameserver: foreign,
-    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-    "nameserver-policy": policy,
-    "fake-ip-filter": baseFakeIpFilter.concat(["rule-set:private_domain"]),
+    "proxy-server-nameserver": direct, "direct-nameserver": direct,
+    nameserver: nameservers, "default-nameserver": ["system"], "nameserver-policy": policy,
+    "fake-ip-filter": [
+      "*.lan", "*.local", "*.localhost", "localhost",
+      "time.*.com", "ntp.*.com", "+.pool.ntp.org", "+.msftconnecttest.com", "+.msftncsi.com", "+.apple.com",
+      "*.xboxlive.com", "*.playstation.net", "*.nintendo.net", "*.qq.com", "*.music.163.com",
+    ].concat(lockName ? [] : ["rule-set:private_domain"]),
   };
 }
 
-function preserveDialerGroups(config, groups, proxyNames) {
-  var upstream = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
-  var byName = {};
-  var needed = {};
-  var state = {};
-  var cyclic = {};
-  upstream.forEach(function (g) { if (g && typeof g.name === "string") byName[g.name] = g; });
-  (config.proxies || []).forEach(function (p) {
-    if (p && typeof p["dialer-proxy"] === "string" && byName[p["dialer-proxy"]]) needed[p["dialer-proxy"]] = true;
-  });
-  function visit(name, stack) {
-    if (state[name] === 1) {
-      stack.forEach(function (n) { cyclic[n] = true; });
-      cyclic[name] = true;
-      return;
-    }
-    if (state[name] === 2 || !byName[name]) return;
-    state[name] = 1;
-    var g = byName[name];
-    (Array.isArray(g.proxies) ? g.proxies : []).forEach(function (target) {
-      if (byName[target]) { needed[target] = true; visit(target, stack.concat([name])); }
-    });
-    state[name] = 2;
+// 只接受明确支持 server + port 的远程协议，拒绝 direct、dns、rematch 等特殊出站。
+function validServer(s) {
+  if (typeof s !== "string" || !s || s.length > 253 || /^(localhost|.*\.localhost)$/i.test(s)) return false;
+  if (s.indexOf(":") >= 0) {
+    if (!/^[\da-f:]+$/i.test(s) || /:::|::.*::|^:[^:]|[^:]:$/.test(s)) return false;
+    var parts = s.split(":").filter(Boolean);
+    if (parts.some(function (v) { return v.length > 4; })) return false;
+    if (s.indexOf("::") < 0 ? parts.length !== 8 : parts.length >= 8) return false;
+    return !/^[:0]*1?$/.test(s);
   }
-  Object.keys(needed).forEach(function (n) { visit(n, []); });
-  var safe = {};
-  Object.keys(needed).forEach(function (n) { if (!cyclic[n]) safe[n] = true; });
-  (config.proxies || []).forEach(function (p) {
-    if (p && p["dialer-proxy"] && !safe[p["dialer-proxy"]]) delete p["dialer-proxy"];
-  });
-  function append(name) {
-    if (!safe[name] || has(proxyNames, name) || groups.some(function (g) { return g.name === name; })) return;
-    var g = byName[name];
-    var refs = (Array.isArray(g.proxies) ? g.proxies : []).filter(function (x) { return (has(proxyNames, x) || safe[x]) && x !== name; });
-    refs.forEach(append);
-    var copy = copyObject(g);
-    // 若嵌套上游组清洗 DIRECT 后为空，显式以 ["REJECT"] 占位，杜绝悬空引用或隐式回退
-    copy.proxies = refs.length ? refs : ["REJECT"];
-    copy["empty-fallback"] = "REJECT";
-    groups.push(copy);
+  if (/^[\d.]+$/.test(s)) {
+    var octets = s.split(".");
+    return octets.length === 4 && octets[0] !== "0" && octets[0] !== "127" && Number(octets[0]) < 224 &&
+      octets.every(function (n) { return /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) <= 255; });
   }
-  Object.keys(safe).forEach(append);
+  return s.split(".").every(function (label) {
+    return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label);
+  });
 }
 
-function lockdown(config, proxyServerNameserver) {
-  config.proxies = config.proxies || [];
-  config["proxy-groups"] = [{ name: LOCKDOWN_GROUP, type: "select", "empty-fallback": "REJECT", proxies: ["REJECT"] }];
-  config["rule-providers"] = {};
-  config.rules = [];
-  USER_CONFIG.directSubDomains.forEach(function (d) { config.rules.push("DOMAIN," + d + ",DIRECT"); });
-  PRIVATE_RULES.slice(0, 7).forEach(function (r) { config.rules.push(r); });
-  config.rules.push("MATCH,REJECT");
-  config.dns = makeDns(proxyServerNameserver, true);
-  config.hosts = makeHosts(config.hosts);
-  config.ipv6 = !USER_CONFIG.disableIpv6;
-  config["geodata-loader"] = "memconservative";
-  config["find-process-mode"] = "strict";
-  if (config.tun && typeof config.tun === "object") config.tun["strict-route"] = true;
-  config.sniffer = { enable: true, "force-dns-mapping": true, "override-destination": true, "parse-pure-ip": true };
-  return config;
+function cleanProxy(p) {
+  if (!p || !validProxyName(p.name) || typeof p.type !== "string" || typeof p.server !== "string") return null;
+  if (!/^(ss|ssr|socks5|http|vmess|vless|snell|trojan|hysteria2?|wireguard|tuic|shadowquic|gost-relay|ssh|mieru|anytls|sudoku|masque|trusttunnel|openvpn)$/.test(p.type)) return null;
+  if (p.server !== p.server.trim()) return null;
+  var host = p.server.toLowerCase().replace(/\.$/, "");
+  if (!validServer(host)) return null;
+  if (host.indexOf(":") >= 0) {
+    // 相同 IPv6 地址的压缩写法和完整写法须计为同一端点。
+    var halves = host.split("::");
+    var left = halves[0] ? halves[0].split(":") : [];
+    var right = halves[1] ? halves[1].split(":") : [];
+    while (left.length + right.length < 8) left.push("0");
+    host = left.concat(right).map(function (v) { return parseInt(v, 16).toString(16); }).join(":");
+  }
+  if ((typeof p.port !== "number" && typeof p.port !== "string") || !/^\d{1,5}$/.test(String(p.port))) return null;
+  var port = Number(p.port);
+  if (port < 1 || port > 65535) return null;
+  var node = copyObject(p);
+  node.server = host;
+  node.port = port;
+  return node;
+}
+
+function prefersUdp(p) {
+  if (/^(http|ssh)$/.test(p.type)) return false;
+  return p.udp === true || /^(hysteria2?|tuic|shadowquic|sudoku|openvpn)$/.test(p.type);
+}
+
+// 节点和组共用一个名字空间。循环、缺失或只剩 DIRECT 的前置链不能直接删掉前置后继续使用。
+function cleanGraph(source, upstream) {
+  var nodes = Object.create(null), groups = Object.create(null), counts = Object.create(null);
+  source.concat(upstream).forEach(function (item) {
+    if (item && typeof item.name === "string") counts[item.name] = (counts[item.name] || 0) + 1;
+  });
+  source.forEach(function (p) {
+    var node = cleanProxy(p);
+    if (node && counts[node.name] === 1) nodes[node.name] = node;
+  });
+  upstream.forEach(function (g) {
+    if (g && validProxyName(g.name) && counts[g.name] === 1 &&
+        /^(select|url-test|fallback|load-balance)$/.test(g.type) && Array.isArray(g.proxies)) groups[g.name] = g;
+  });
+  var state = Object.create(null), kept = [];
+  function visit(name, depth) {
+    if (typeof name !== "string" || depth > 32) return false;
+    if (state[name]) return state[name] === "ok";
+    state[name] = "checking";
+    var node = nodes[name], group = groups[name];
+    if (node) {
+      if (node["dialer-proxy"] !== undefined && !visit(node["dialer-proxy"], depth + 1)) return false;
+    } else if (group) {
+      var refs = group.proxies.filter(function (n) { return visit(n, depth + 1); });
+      if (!refs.length) return false;
+      // 重建依赖组，避免 use、include-all 或未审查的默认选项重新引入出站。
+      var safe = { name: name, type: group.type, hidden: true, proxies: refs, "empty-fallback": "REJECT" };
+      if (safe.type !== "select") setProbe(safe, true);
+      kept.push(safe);
+    } else return false;
+    state[name] = "ok";
+    return true;
+  }
+  var valid = Object.keys(nodes).sort().filter(function (n) { return visit(n, 0); });
+  return { nodes: valid.map(function (n) { return nodes[n]; }), groups: kept };
+}
+
+// 每个节点最多归入一个自动池。无法判断的名字不猜，留在手选列表。
+function regionOf(name, primary) {
+  var matches = REGIONS.filter(function (code) { return REGION_PATTERNS[code].test(name); });
+  // 空字符串表示没有标签（可显式指定），null 表示多个地区冲突。
+  if (matches.length > 1) return null;
+  var detected = matches[0] || "";
+  var custom = USER_CONFIG.autoRegionRegex;
+  if (!custom) return detected;
+  custom.lastIndex = 0;
+  if (custom.test(name)) return detected && detected !== primary ? null : primary;
+  return detected === primary ? "" : detected;
+}
+
+function regionalGroups(nodes, primary) {
+  if (!has(REGIONS, primary)) return null;
+  var min = USER_CONFIG.minJpNodes || USER_CONFIG.minFailoverNodes;
+  var max = USER_CONFIG.maxAutoFailoverNodes || USER_CONFIG.maxFailoverNodes;
+  if (!(min >= 1 && min % 1 === 0 && max >= min && max % 1 === 0)) return null;
+  var order = [primary].concat(REGIONS.filter(function (r) { return r !== primary; }));
+  var pools = Object.create(null), byName = Object.create(null), selected = Object.create(null);
+  order.forEach(function (r) { pools[r] = { names: [], seen: Object.create(null) }; });
+  function add(r, node) {
+    var pool = pools[r], key = node.server + ":" + node.port;
+    if (pool.names.length >= max || pool.seen[key]) return;
+    pool.seen[key] = true;
+    pool.names.push(node.name);
+  }
+  // 先处理显式白名单，再处理按名称稳定排序的候选；同一节点不能重复分到其他地区。
+  if (USER_CONFIG.jpNodePool.length) nodes.forEach(function (p) { byName[p.name] = p; });
+  USER_CONFIG.jpNodePool.forEach(function (n) {
+    var node = byName[n];
+    if (!node) return;
+    var detected = regionOf(n, primary);
+    if (detected !== "" && detected !== primary) return;
+    add(primary, node);
+  });
+  var deferred = [];
+  nodes.forEach(function (p) {
+    var r = regionOf(p.name, primary);
+    if (!r || (r === primary && !USER_CONFIG.allowAutoJpDiscovery)) return;
+    if (USER_CONFIG.preferUDP && !prefersUdp(p)) deferred.push([r, p]);
+    else add(r, p);
+  });
+  deferred.forEach(function (item) { add(item[0], item[1]); });
+  if (pools[primary].names.length < min) return null;
+
+  var groups = [], choices = [];
+  order.forEach(function (r) {
+    var names = pools[r].names;
+    if (r !== primary && names.length < 2) return;
+    names.forEach(function (n) { selected[n] = true; });
+    choices.push(REGION_NAMES[r]);
+    groups.push(setProbe({
+      name: REGION_NAMES[r], type: "fallback", hidden: true,
+      "empty-fallback": "REJECT", proxies: names,
+    }, r !== primary));
+  });
+  var others = nodes.filter(function (p) { return !selected[p.name]; }).map(function (p) { return p.name; });
+  if (others.length) {
+    choices.push(OTHER_GROUP);
+    groups.push(select(OTHER_GROUP, others));
+  }
+  // 锁区优先于统一模式。锁定地区不可用时，只封锁核心账号，严禁回落到日常选择器。
+  var separate = USER_CONFIG.lockCoreAccounts || !USER_CONFIG.unifiedExit;
+  if (separate) {
+    var target = REGION_NAMES[USER_CONFIG.coreRegion];
+    groups.unshift(select(CORE_GROUP, [has(choices, target) ? target : "REJECT"]));
+  }
+  groups.unshift(select(MAIN_GROUP, choices));
+  return { groups: groups, coreTarget: separate ? CORE_GROUP : MAIN_GROUP };
+}
+
+function setProbe(group, lazy) {
+  group.url = USER_CONFIG.fallbackUrl;
+  group["expected-status"] = "204";
+  group.interval = USER_CONFIG.fallbackInterval;
+  group.timeout = USER_CONFIG.fallbackTimeout;
+  // lazy 只跳过近期未使用组的周期检测，内核启动时仍可能探测一次。
+  group.lazy = lazy;
+  return group;
+}
+
+function select(name, proxies) {
+  return { name: name, type: "select", "empty-fallback": "REJECT", proxies: proxies };
 }
 
 function main(config, profileName) {
-  if (!config || typeof config !== "object") config = {};
-  var originalDns = config.dns && config.dns["proxy-server-nameserver"];
+  if (!config || typeof config !== "object" || Array.isArray(config)) config = {};
   var source = Array.isArray(config.proxies) ? config.proxies : [];
-  var names = source.map(function (p) { return p && p.name; }).filter(validProxyName);
-  var matched = [];
-  USER_CONFIG.jpNodePool.forEach(function (n) { if (has(names, n) && !has(matched, n)) matched.push(n); });
-  if (USER_CONFIG.allowAutoJpDiscovery) {
-    names.forEach(function (n) {
-      if (matched.length < USER_CONFIG.maxAutoFailoverNodes && USER_CONFIG.autoRegionRegex.test(n) && !has(matched, n)) {
-        matched.push(n);
-      }
+  var upstream = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
+  var hasProviders = config["proxy-providers"] && Object.keys(config["proxy-providers"]).length;
+  var graph = cleanGraph(source, upstream);
+  var routing = regionalGroups(graph.nodes, USER_CONFIG.preferredRegion || USER_CONFIG.defaultRegion);
+  var locked = !routing;
+  var lockName = hasProviders ? PROVIDER_LOCK : LOCKDOWN_GROUP;
+  // 不保留订阅的指定出站、监听器或旧子规则。锁死态从干净对象开始。
+  var out = {};
+  ["port", "socks-port", "mixed-port", "redir-port", "tproxy-port"].forEach(function (k) {
+    if (typeof config[k] === "number" && config[k] >= 0 && config[k] <= 65535 && config[k] % 1 === 0) out[k] = config[k];
+  });
+  if (!locked) {
+    ["allow-lan", "bind-address", "authentication", "log-level", "unified-delay", "tcp-concurrent", "profile"].forEach(function (k) {
+      if (config[k] !== undefined) out[k] = config[k];
     });
   }
-  if (matched.length < USER_CONFIG.minJpNodes) return lockdown(config, originalDns);
-  var others = names.filter(function (n) { return !has(matched, n); });
-  var groups = [
-    { name: MAIN_GROUP, type: "select", "empty-fallback": "REJECT", proxies: [JP_GROUP].concat(others.length ? [OTHER_GROUP] : []).concat(matched) },
-    { name: JP_GROUP, type: "fallback", "empty-fallback": "REJECT", lazy: false, url: USER_CONFIG.fallbackUrl, interval: USER_CONFIG.fallbackInterval, timeout: USER_CONFIG.fallbackTimeout, proxies: matched.slice() },
-  ];
-  if (others.length) groups.push({ name: OTHER_GROUP, type: "select", "empty-fallback": "REJECT", proxies: others });
-  preserveDialerGroups(config, groups, names);
-  config.proxies = source;
-  config["proxy-groups"] = groups;
-  config["rule-providers"] = makeProviders();
-  config.rules = buildRules();
-  config.dns = makeDns(originalDns, false);
-  config.hosts = makeHosts(config.hosts);
-  config.ipv6 = !USER_CONFIG.disableIpv6;
-  config["geodata-loader"] = "memconservative";
-  config["find-process-mode"] = "strict";
-  if (config.tun && typeof config.tun === "object") config.tun["strict-route"] = true;
-  config.sniffer = { enable: true, "force-dns-mapping": true, "override-destination": true, "parse-pure-ip": true };
-  return config;
+  if (config.tun && typeof config.tun === "object" && !Array.isArray(config.tun)) {
+    out.tun = locked ? { enable: config.tun.enable === true } : copyObject(config.tun);
+    // 旧的路由规则集已被替换，不再引用它们。
+    delete out.tun["route-address-set"];
+    delete out.tun["route-exclude-address-set"];
+    out.tun["strict-route"] = true;
+  }
+  out.mode = "rule";
+  out.proxies = locked ? [] : graph.nodes;
+  out["proxy-providers"] = {};
+  out["rule-providers"] = locked ? {} : makeProviders();
+  if (locked) {
+    out["proxy-groups"] = [select(lockName, ["REJECT"])];
+    out.rules = USER_CONFIG.directSubDomains.map(function (d) { return "DOMAIN," + d + ",DIRECT"; })
+      .concat(PRIVATE_RULES, ["MATCH,REJECT"]);
+  } else {
+    out["proxy-groups"] = routing.groups.concat(graph.groups);
+    out.rules = buildRules(routing.coreTarget);
+  }
+  out.dns = makeDns(locked ? lockName : null, routing && routing.coreTarget);
+  out.ipv6 = !USER_CONFIG.disableIpv6;
+  out["geodata-loader"] = "memconservative";
+  out["find-process-mode"] = "strict";
+  out.sniffer = { enable: true, "force-dns-mapping": true, "override-destination": true, "parse-pure-ip": true };
+  return out;
 }

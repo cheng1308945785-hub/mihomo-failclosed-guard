@@ -1,50 +1,34 @@
-# Android 手机端完整配置指南（Bettbox / 统一脚本版）
+# Android · Bettbox 在线导入 v2.2
 
-> **为什么推荐 Bettbox（或 FlClash）而不是传统静态导入？**  
-> 传统客户端（如 Clash Meta for Android）不支持直接运行 JS 覆写脚本，只能导出静态 YAML——机场一换 IP/端口就会断网。改用原生支持 JS 覆写与在线自动更新的 **Bettbox**（底层同为 Mihomo 内核，实测常驻内存仅 ~10~15MB），即可与电脑端**完全共用同一份 `unified-mihomo.js`**。
+## 1. 先添加订阅
 
----
+安装 [Bettbox](https://github.com/appshubcc/Bettbox/releases)。打开「配置 / Profiles → + → 从 URL 导入」，填入你自己的在线订阅，关闭「托管模式 / Managed mode」并保存。这里需要的是含内联节点的订阅。下面的 JS 地址要在另一个页面使用。
 
-## 一、安装与导入在线订阅
+## 2. 从 URL 添加覆写脚本
 
-1. 前往 GitHub 官方仓库 `appshubcc/Bettbox` 的 Releases 页面，下载 `arm64-v8a` 版本 APK 并安装（主流安卓机均为 `arm64-v8a`）。
-2. 将电脑端的 [`scripts/unified-mihomo.js`](../scripts/unified-mihomo.js) 传输到手机的 `Download` 目录。
-3. 打开 Bettbox → 底部 **Profiles** → 右下角 **`+`（Add Profile）** → 选择 **URL**：
-   * 填入订阅名称与你的在线订阅链接；
-   * **关闭下方的 `Managed mode`**（托管模式会使用内置通用脚本，我们要用自己的防直连脚本）；
-   * 点击 **Save** 保存。
+打开「配置 → 覆写脚本 / Override Script → + → 从 URL 导入 / Import from URL」，复制以下任一地址。无需传文件。
 
-> **小技巧（首次导入国内被墙的订阅链接）**：  
-> 如果你的主力机场订阅域名在国内直连被阻断，可先导入一条国内可直连的备用订阅（或临时开启旧梯子），启动 VPN 后再把主力订阅 URL 拉进来。
+GitHub Raw
 
----
+```text
+https://raw.githubusercontent.com/cheng1308945785-hub/mihomo-failclosed-guard/main/scripts/unified-mihomo.js
+```
 
-## 二、挂载统一覆写脚本
+jsDelivr 备用
 
-1. 在 Bettbox 的 **Profiles** 页面，点击顶部 **Override Script（覆写脚本）**。
-2. 点击右下角 **`+`** → 选择 **Import from File** → 选中 `Download/unified-mihomo.js` → 起个名字（例如 `Unified-v2`）并点击 **Save**。
-3. 点击右上角 **Settings（齿轮）** → 在 `Script per Profile` 里，把你的每个订阅都绑定为刚才保存的 **`Unified-v2`**。
-4. 切到底部 **Proxies** 页面，确认出现干净三组：**`🚀 出口选择`** → **`🇯🇵 优先故障转移`** / **`🌍 其他海外节点`**，点一次右下角测速确认延迟正常。
-5. 切回 **Home**，点击右上角开关启动 VPN（首次需在系统弹窗点确定授权）。
+```text
+https://cdn.jsdelivr.net/gh/cheng1308945785-hub/mihomo-failclosed-guard@main/scripts/unified-mihomo.js
+```
 
----
+1. 打开导入后的编辑器，核对首行包含 `Mihomo Fail-Closed Guard v2.2`。若出现 HTML、旧版或空白，取消保存。两个链接都指向远端 main，本地改动发布后才会出现在链接中。镜像缓存尚未刷新时优先试 GitHub Raw。
+2. 命名并保存，例如 `Guard v2.2`。点覆写脚本右上角齿轮，在「按配置指定脚本」里为目标订阅选择刚保存的脚本。多份订阅需分别绑定。
+3. 重新加载配置，回首页启动 VPN 并允许系统授权。使用规则模式。在「🚀 海外统一出口」选择地区，首次默认日本。切到美国后，Google、AI、Chrome、YouTube 和其他需代理的新连接统一跟随。手机与电脑各自保留选择。
+4. 更新时，在远程脚本菜单里使用同步操作，检查版本后重新加载。刷新机场订阅不会替你同步 JS。同步可能覆盖本地自定义项，改过白名单时请先备份。脚本能读取订阅内容，只导入你信任的来源。
 
-## 三、隐形后台 + 系统级物理防直连（最关键一步！）
+## 3. 验证与排错
 
-### 1. Bettbox 内部隐形与自启
-进入底部 **More → Application**：
-* 开启 **Auto Launch**（开机自启）
-* 开启 **Auto Run**（打开即自动连）
-* 开启 **Hide from Recents**（从最近任务隐藏，上滑翻后台完全看不见卡片，防止一键清理误划）
-
-### 2. Android 系统级物理锁死（Kill Switch）
-打开手机 **系统设置 → 网络和互联网 / 更多连接 → VPN → 点击 Bettbox 右侧齿轮**：
-* 开启 **「始终开启的 VPN（Always-on VPN）」**
-* 开启 **「屏蔽未通过 VPN 的连接（锁死模式）」**
-
-> **效果**：哪怕 Bettbox 极端情况下被杀后台或崩溃，系统会瞬间物理掐断全机网络，Google 后台那十几个系统服务绝不会漏出哪怕一个国内直连包；平时正常运行在规则模式下，微信、抖音、淘宝依然全走国内直连满速。
-
-### 3. 国产定制系统防杀后台（HyperOS / ColorOS / OriginOS）
-长按桌面 Bettbox 图标 → **应用信息**：
-* 打开 **「自启动」**
-* 进入 **「省电策略 / 耗电管理」** → 设为 **「无限制」**
+- **只有锁死组**　默认至少需要两个不同的日本端点。若提示 `proxy-providers`，请换成包含内联 `proxies` 的配置。脚本不会远程展开节点提供商。
+- **看不到某个地区**　非默认地区至少需要两个不同端点才生成自动组。单个节点可在「🌍 其他海外节点」手选。未使用的地区会跳过闲置周期探测，内核启动时仍可能探测一次。
+- **切换后仍显示旧地区**　先断开旧连接并重新访问，核对脚本版本和所绑定订阅。若打开 `lockCoreAccounts`，匹配强制代理包名的应用（默认包括 Chrome 和 YouTube）及 Google、AI 域名会固定走「🛡️ 核心账号」。想恢复统一切换，使用 `unifiedExit: true` 和 `lockCoreAccounts: false`。
+- **希望减少 VPN 中断**　在系统 VPN 设置里找到 Bettbox，按需启用「始终开启 VPN」与「屏蔽未通过 VPN 的连接」。第二项可能在 VPN 停止时阻断整机网络。允许应用自启动，并按机型将电池管理设为不限制。不同系统的名称与支持情况有差异。
+- **导入失败**　确认网络可访问脚本源，切换备用地址。需要检查客户端是否支持[远程脚本导入与按订阅绑定](https://github.com/appshubcc/Bettbox/blob/fcc1df4ec1de218a6ab9f0bda739e683fa289b50/lib/views/profiles/scripts.dart#L597-L633)。不要把私人订阅拼接到上述链接中。

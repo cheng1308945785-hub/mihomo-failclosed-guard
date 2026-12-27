@@ -1,57 +1,45 @@
-# Windows 电脑端完整配置指南（Clash Verge Rev）
+# Windows · Clash Verge Rev v2.2 安装指南
 
-## 一、基础部署（3 分钟）
+## 一条命令安装
 
-1. 安装最新版 **Clash Verge Rev**（内核为 Mihomo / Clash Meta）。
-2. 在 **「订阅」** 页导入你的机场**在线订阅链接**。
-3. 点击 **「订阅」** 页右下角的 **「全局扩展脚本（Script）」**，全选清空，粘贴 [`scripts/unified-mihomo.js`](../scripts/unified-mihomo.js) 的全部内容并点击 **保存**。
-4. 进入左侧 **「设置」**，逐项核对以下 5 个关键开关：
-   * **服务模式（Service Mode）**：点击安装并确保正常运行（绿色图标）。
-   * **虚拟网卡模式（TUN）**：**开启**（确保所有不走系统代理的软件也被接管）。
-   * **开机自启**：**开启**。
-   * **IPv6**：**关闭**（重要：Clash Verge 界面开关优先级高于脚本，不关会覆盖脚本的 `ipv6: false`）。
-   * **DNS 覆写**：**保持关闭**（开启会覆盖脚本里配好的零泄漏 DoH 分流）。
-5. 回到 **「订阅」** 页点一下刷新重载，切到 **「代理」** 页确认：
-   * 右上角模式为 **规则（Rule）**；
-   * 代理组显示干净的三组：**`🚀 出口选择`**（默认选中 `🇯🇵 优先故障转移`）、**`🇯🇵 优先故障转移`**、**`🌍 其他海外节点`**，且全组不含 `DIRECT`。
+适用于已初始化的标准 Windows 用户配置目录。先在客户端导入包含内联 `proxies` 的订阅。若希望接管不跟随系统代理的应用，请在客户端安装服务并开启 TUN。保存工作，关闭敏感浏览器会话，然后从系统托盘退出 Clash Verge Rev。直接关闭窗口通常只会最小化。
 
----
-
-## 二、（进阶）启用浏览器防崩溃物理锁（Windows Kill Switch）
-
-> **为什么需要它？**  
-> 任何 Clash 规则都只在 Mihomo 内核活着时生效。如果 Clash Verge 意外崩溃、被杀软误杀或开机尚未启动，Windows 会自动切回物理网卡直连。
-
-本项目提供了一键可开关、事务性更新的防火墙工具：[`tools/browser-killswitch.ps1`](../tools/browser-killswitch.ps1)。
-
-* **原理**：仅针对你登录海外账号的浏览器（默认 Chrome，也支持 Edge/Brave），在所有**物理网卡**（Wi-Fi / 有线网卡）上阻断出站，但不拦 `Mihomo` 虚拟网卡和 `127.0.0.1` 回环。
-* **效果**：Clash 活着时浏览器完全正常；一旦 Clash 崩溃或退出，该浏览器**瞬间物理断网**，微信、国内软件不受任何影响。
-
-### 使用命令（右键以管理员身份运行 PowerShell）
+在仓库根目录打开普通 PowerShell，执行以下命令。
 
 ```powershell
-# 1. 查看当前状态（普通权限即可）
-powershell -ExecutionPolicy Bypass -File .\tools\browser-killswitch.ps1 -Action Status
-
-# 2. 为 Chrome 启用物理网卡防直连保护
-powershell -ExecutionPolicy Bypass -File .\tools\browser-killswitch.ps1 -Action Enable
-
-# 3. 为 Edge 启用保护（按浏览器路径独立隔离，可与 Chrome 同时开启互不干扰）
-powershell -ExecutionPolicy Bypass -File .\tools\browser-killswitch.ps1 -Action Enable -BrowserPath "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-
-# 4. 一键还原关闭
-powershell -ExecutionPolicy Bypass -File .\tools\browser-killswitch.ps1 -Action Disable
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\install-clash-verge.ps1
 ```
 
----
+- 只想先检查时，在命令末尾加 `-WhatIf`。预览不会写文件或添加登录启动项。
+- 非标准位置可传 `-ConfigDir` 指定含 `config.yaml`、`verge.yaml`、`profiles.yaml` 的目录，或用 `-ClashVergeExe` 指定程序。遇到不支持的配置格式，安装器会停止。
+- 安装器备份三个受管理的文件，将全局 `profiles/Script.js` 替换为仓库脚本。在 `config.yaml` 设置规则模式及关闭 IPv6，在 `verge.yaml` 关闭全局和各订阅的 DNS 覆写并开启自启。保留其他常规设置，不编辑原订阅。
+- 如果当前用户没有可复用的 Clash Verge 登录计划任务或启动项，使用客户端支持的当前用户 Run 项 `Clash Verge Auto Launch`。不需要管理员权限。不会修改 Windows 网卡 IPv6、安装服务或启用防火墙。
+- 有自定义全局脚本时，先确认愿意由 v2.2 接替。备份目录位于配置目录的 `backups` 子目录。备份可能含隐私信息，请保留在本机。文件更新失败时会尝试恢复。
 
-## 三、常见问题排查
+## 重启后检查
 
-1. **订阅点刷新提示 TLS/握手失败怎么办？**
-   * 如果该机场的订阅域名在国内直连被 SNI 阻断，请**不要**把它加进 `USER_CONFIG.directSubDomains`，让它走代理刷新即可。
-2. **远程桌面（UU 远程/ToDesk）、微信语音、腾讯会议、国服游戏会卡吗？**
-   * 不会。v2.0 已彻底废除全局 `STUN/TURN/3478` 劫持，仅对浏览器进程锁定 WebRTC，国内 P2P 与实时音视频全部原生直连满速。
-3. **我想固定某 2~3 个指定节点，不想让脚本自动挑怎么办？**
-   * 打开 `unified-mihomo.js` 顶部 `USER_CONFIG`，把节点名原封不动填进 `jpNodePool`，再把 `allowAutoJpDiscovery` 改成 `false` 保存重载即可。
-4. **如何同时养多个不同地区的 Google 账号（如日区 + 美区）？**
-   * 单靠域名规则无法区分同一域名下的不同账号。推荐做法是在 Mihomo 中配置多入站端口（`listeners`，例如 `7891` 锁美国、`7892` 锁新加坡），再配合 Chrome 多用户独立快捷方式（`--user-data-dir` + `--proxy-server=http://127.0.0.1:7891`）或指纹浏览器实现 Cookie 与出口 IP 的完全物理隔离。
+1. 打开 Clash Verge Rev，核对「规则模式」「IPv6 关闭」「DNS 覆写关闭」「开机自启开启」。若使用 TUN，检查服务状态和 TUN 开关。
+2. 在代理页面找到「🚀 海外统一出口」。默认日本，想换美国时，直接选「🇺🇸 美国自动故障转移」。某地区只有一个候选时可在「🌍 其他海外节点」手选，单节点没有自动备份。
+3. 若出现锁死组，检查默认地区是否有两个不同服务器端点。仅提供 `proxy-providers` 的订阅需要先换成内联格式。检查是否有订阅专属脚本或客户端设置再次覆盖全局脚本。
+4. 切换后新建 Google、AI 和 GitHub 连接，在连接记录里核对三者都经过同一个地区。已有连接可能仍沿用原出口。检查订阅更新后原选择是否还在。探测成功无法证明出口 IP 固定。
+
+如需 Google、AI、强制代理进程和指定浏览器的 STUN/TURN 请求固定走日本，将仓库脚本顶部的 `lockCoreAccounts` 改为 `true` 再运行安装命令。此时「🛡️ 核心账号」只指向 `coreRegion`。若锁定的非默认地区没有自动组，核心请求会被拒绝。
+
+## 恢复原配置
+
+若本次新增了 Windows 登录启动项，先在客户端关闭开机自启。退出客户端，从安装时输出的备份目录复制 `config.yaml`、`verge.yaml` 及原有的 `profiles/Script.js` 到对应位置。若安装前没有该脚本，可通过客户端将全局脚本恢复默认。重启后核对开关。重复安装相同版本且设置未变化时不会再写入或创建备份。
+
+## 可选的浏览器防崩溃保护
+
+[防火墙工具](../tools/browser-killswitch.ps1) 默认针对 Chrome。它限制指定程序通过识别到的物理网卡直接出站，可能影响该浏览器的全部网站。它不能阻止 Mihomo 进程自身按规则直连。启用前先确认 TUN 可用。新增网卡后应检查覆盖范围。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\browser-killswitch.ps1 -Action Status
+# 以下操作需要管理员权限
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\browser-killswitch.ps1 -Action Enable
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\browser-killswitch.ps1 -Action Disable
+```
+
+其他浏览器需传入 `-BrowserPath`。启用、查看与关闭时使用同一个可执行文件路径。不同地区的同一网站账号仍共享域名规则，独立策略组不能按登录身份区分流量。
+
+参考 Clash Verge Rev 2.6.0 的 [DNS 设置](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.6.0/src-tauri/src/config/dns.rs) 和 [Windows 登录启动机制](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.6.0/src-tauri/src/utils/schtasks.rs)。
