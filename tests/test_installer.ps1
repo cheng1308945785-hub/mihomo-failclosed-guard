@@ -26,7 +26,7 @@ other:
 & $installer -ConfigDir $dir -FilesOnly -WhatIf
 if ((Test-Path (Join-Path $dir 'backups')) -or [IO.File]::ReadAllText($target) -cne '// Mihomo Fail-Closed Guard v2.1') { throw '预览不应写入' }
 & $installer -ConfigDir $dir -FilesOnly
-if ([IO.File]::ReadAllText($target) -notmatch 'Mihomo Fail-Closed Guard v2\.2\b') { throw '全局脚本版本不符' }
+if ([IO.File]::ReadAllText($target) -notmatch 'Mihomo Fail-Closed Guard v2\.3\b') { throw '全局脚本版本不符' }
 $actual = [IO.File]::ReadAllText($verge)
 if ($actual -cne $initial.Replace('launch: false','launch: true').Replace('settings: true','settings: false').Replace('    enabled: true','    enabled: false')) { throw '覆写状态错误' }
 if ([IO.File]::ReadAllText($base) -cne "ipv6: false`r`nmode: rule`r`ndns:`r`n  ipv6: true`r`n") { throw '顶层设置错误' }

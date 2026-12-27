@@ -1,4 +1,4 @@
-# Mihomo Fail-Closed Guard v2.2
+# Mihomo Fail-Closed Guard v2.3
 
 Windows Clash Verge Rev 和 Android Bettbox 共用[一份覆写脚本](scripts/unified-mihomo.js)。**默认只管「🚀 海外统一出口」**。首次默认日本。切到美国后，Google、AI、指定进程和普通海外网站的新代理连接一起切美国。国内直连规则照常生效。脚本不提供节点，请先导入包含内联 `proxies` 的可信订阅。
 
@@ -8,12 +8,12 @@ Windows Clash Verge Rev 和 Android Bettbox 共用[一份覆写脚本](scripts/u
 | --- | --- |
 | 平时自动用日本 | 无需操作。脚本为日本、美国、新加坡、香港、台湾分别建立自动组，每组默认取 2 到 3 个不同端点 |
 | 今天想用美国 | 在「🚀 海外统一出口」点「🇺🇸 美国自动故障转移」。当首选节点检测失败时，优先使用组内下一个健康节点 |
-| 某地区只有一条线 | 进入「🌍 其他海外节点」选择单条线路。手选单节点无自动备份。没有剩余候选时不生成该组 |
+| 想要手动指定单条线路 | 在「🚀 海外统一出口」切到「🎯 手动自选节点」，里面保留了订阅里**全部合法海外节点（含日本）**，随时可手动钉死任意单节点（全组 0 `DIRECT`） |
 | 想固定 Google 和 AI | 把脚本顶部 `lockCoreAccounts` 改为 `true` 后重新加载。此时才额外显示「🛡️ 核心账号」，默认固定日本 |
 
 切换只影响新连接。若应用还在用旧连接，断开该连接再重试。电脑和手机各自保存选择。客户端可能记住上次的地区，订阅刷新导致原地区组消失时，请重新确认当前选择。地区标签来自节点名称，无法保证实际地理位置或固定 IP。
 
-所有脚本生成的策略组都不含 `DIRECT`。各地区的自动组标为隐藏，仍可在主出口内选择，具体展示取决于客户端。任一非默认地区不足两条线都不影响其他地区。**只有默认地区达不到最低数量才全局锁死**。单独锁定的核心地区无法成组时，仅拒绝核心流量。
+所有脚本生成的策略组都不含 `DIRECT`。各地区自动故障转移组在界面直接可见（方便查看当前命中哪条线与延迟）。任一非默认地区不足两条线都不影响其他地区。**兼容多入口与单入口中转机场（同 `server:port` 不同 SNI/path 自动识别）**；默认地区有 ≥1 个合法节点即可安全运行，0 个才全局锁死。
 
 ## Windows 一条命令安装
 
@@ -41,7 +41,7 @@ jsDelivr 备用
 https://cdn.jsdelivr.net/gh/cheng1308945785-hub/mihomo-failclosed-guard@main/scripts/unified-mihomo.js
 ```
 
-**保存前查看脚本首行是否标有 v2.2。** 两条地址都跟随远端 main，只有发布到该分支后才会包含新版。若版本不符，先不要保存。镜像可能有缓存。保存后到覆写脚本右上角设置，将目标订阅绑定到该脚本。更新订阅和同步脚本是两个操作。详见 [Android 在线导入与系统 VPN 锁定](docs/GUIDE_ANDROID.md)。
+**保存前查看脚本首行是否标有 v2.3。** 两条地址都跟随远端 main，只有发布到该分支后才会包含新版。若版本不符，先不要保存。镜像可能有缓存。保存后到覆写脚本右上角设置，将目标订阅绑定到该脚本。更新订阅和同步脚本是两个操作。详见 [Android 在线导入与系统 VPN 锁定](docs/GUIDE_ANDROID.md)。
 
 ## 保护范围
 
@@ -59,7 +59,7 @@ https://cdn.jsdelivr.net/gh/cheng1308945785-hub/mihomo-failclosed-guard@main/scr
 | `defaultRegion` | `"JP"` | 可选 `JP / US / SG / HK / TW`。默认地区排在首位，持续探测 |
 | `unifiedExit` / `lockCoreAccounts` | `true` / `false` | 建议仅改后者。开启锁区优先，设 `unifiedExit: false` 也会启用分组 |
 | `coreRegion` | `"JP"` | 仅锁区时生效。保护 Google、AI、强制代理进程和指定桌面浏览器的 STUN/TURN 规则 |
-| `minFailoverNodes` / `maxFailoverNodes` | 2 / 3 | 默认地区最低端点数、各地区自动组上限。其他地区始终至少需要 2 个 |
+| `minFailoverNodes` / `maxFailoverNodes` | 1 / 3 | 默认地区最低节点数（默认 1，开箱兼容小机场；要求必须双备胎可改 2）、各地区自动组上限 |
 | `preferUDP` | `true` | 自动筛选优先考虑声明支持 UDP 的节点，同级按名称排序 |
 | `jpNodePool` / `allowAutoJpDiscovery` | `[]` / `true` | 沿用旧字段名，作用于默认地区。精确节点名的排列优先于自动排序，后者设为 `false` 则仅使用白名单 |
 | `autoRegionRegex` | `null` | 自定义默认地区匹配。跨地区歧义名称不进自动组 |

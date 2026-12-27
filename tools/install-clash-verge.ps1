@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-  离线安装 v2.2 全局脚本。先从托盘退出 Clash Verge Rev。-WhatIf 只检查。
+  离线安装 v2.3 全局脚本。先从托盘退出 Clash Verge Rev。-WhatIf 只检查。
   默认处理当前用户，-FilesOnly 用于隔离测试，跳过 Windows 自启注册。
 #>
 [CmdletBinding(SupportsShouldProcess)]
@@ -124,7 +124,7 @@ if ($profiles -notmatch '(?m)^[ \t]*-[ \t]+uid:[ \t]*Script[ \t]*\r?$(?:(?!\r?\n
     throw '未找到标准全局 Script.js 映射，拒绝写入其他订阅的脚本。'
 }
 $js = [IO.File]::ReadAllText($source, $utf8)
-if ($js -notmatch 'Mihomo Fail-Closed Guard v2\.2\b' -or $js -notmatch 'function main\(') { throw '脚本文件不完整。' }
+if ($js -notmatch 'Mihomo Fail-Closed Guard v2\.[23]\b' -or $js -notmatch 'function main\(') { throw '脚本文件不完整。' }
 $beforeBase = [IO.File]::ReadAllText($base, $utf8)
 $beforeVerge = [IO.File]::ReadAllText($verge, $utf8)
 $afterBase = Set-VergeScalar $beforeBase 'ipv6' 'false'
@@ -147,7 +147,7 @@ if (-not $FilesOnly) {
 Write-Output ("IPv6 关闭，规则模式，全局及各订阅 DNS 覆写关闭，自启开启。待更新文件数 {0}，新增登录启动项 {1}。" -f $changes.Count, $register)
 if ($FilesOnly) { Write-Output '仅处理文件，跳过 Windows 启动项。' }
 if (-not $changes.Count -and -not $register) { Write-Output '配置已是目标状态。'; return }
-if (-not $PSCmdlet.ShouldProcess($root, '备份并安装 Mihomo Fail-Closed Guard v2.2')) { return }
+if (-not $PSCmdlet.ShouldProcess($root, '备份并安装 Mihomo Fail-Closed Guard v2.3')) { return }
 
 $backup = Join-Path $root ('backups\guard-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 [void][IO.Directory]::CreateDirectory((Join-Path $backup 'profiles'))

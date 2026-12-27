@@ -1,6 +1,6 @@
-/* Mihomo Fail-Closed Guard v2.2 · Windows / Android 共用全局覆写
- * 日常只切换「🚀 海外统一出口」。各地区独立故障转移，默认地区不足时拒绝外网。
- * 仅处理内联 proxies。代理规则紧跟同条件 REJECT，防止 UDP 继续匹配直连。
+/* Mihomo Fail-Closed Guard v2.3 · Windows / Android 共用全局覆写
+ * 日常切换「🚀 海外统一出口」：默认自动故障转移，也可随时切「🎯 手动自选节点」任选单条线路（含日本）。
+ * 优先独立入口，同时兼容单入口中转机场（同 server:port 不同 SNI/path）；0 可用节点时自动锁死拒绝直连。
  */
 var REGION_PATTERNS = {
   JP: /日本|东京|東京|大阪|埼玉|福冈|福岡|名古屋|札幌|横滨|沪日|深日|🇯🇵|(?:^|[^a-z])(?:jp|jpn|japan|tokyo|osaka|nrt|kix|tyo|fukuoka|nagoya)(?![a-z])/i,
@@ -24,8 +24,9 @@ var USER_CONFIG = {
   lockCoreAccounts: false,
   coreRegion: "JP",
 
-  // 3. 仅默认地区不足时全局锁死。其他地区至少两个端点才建立自动组。
-  minFailoverNodes: 2,
+  // 3. 默认地区至少 1 个合法节点即可安全运行（0 个才锁死）；有 2~3 个自动故障转移。
+  //    如强制要求必须有备胎才放行，可改为 2。其他地区至少 2 个节点才建立自动故障转移组。
+  minFailoverNodes: 1,
   maxFailoverNodes: 3,
   preferUDP: true,
 
@@ -92,7 +93,7 @@ var CORE_GROUP = "🛡️ 核心账号";
 var MAIN_GROUP = "🚀 海外统一出口";
 var LOCKDOWN_GROUP = "🔒 默认地区可用节点不足";
 var PROVIDER_LOCK = "🔒 需要内联 proxies，无法展开 proxy-providers";
-var OTHER_GROUP = "🌍 其他海外节点";
+var OTHER_GROUP = "🎯 手动自选节点";
 
 var PRIVATE_RULES = [
   "DOMAIN-SUFFIX,local,DIRECT",
@@ -324,54 +325,75 @@ function regionOf(name, primary) {
   return detected === primary ? "" : detected;
 }
 
+function routeIdentity(node) {
+  var hostKey = node.server + ":" + node.port;
+  var sni = typeof node.sni === "string" ? node.sni.trim().toLowerCase()
+    : (typeof node.servername === "string" ? node.servername.trim().toLowerCase() : "");
+  var wsPath = node["ws-opts"] && typeof node["ws-opts"].path === "string" ? node["ws-opts"].path.trim() : "";
+  var grpcSvc = node["grpc-opts"] && typeof node["grpc-opts"]["grpc-service-name"] === "string"
+    ? node["grpc-opts"]["grpc-service-name"].trim() : "";
+  return { hostKey: hostKey, routeKey: hostKey + "|" + sni + "|" + wsPath + "|" + grpcSvc };
+}
+
 function regionalGroups(nodes, primary) {
   if (!has(REGIONS, primary)) return null;
   var min = USER_CONFIG.minJpNodes || USER_CONFIG.minFailoverNodes;
   var max = USER_CONFIG.maxAutoFailoverNodes || USER_CONFIG.maxFailoverNodes;
   if (!(min >= 1 && min % 1 === 0 && max >= min && max % 1 === 0)) return null;
   var order = [primary].concat(REGIONS.filter(function (r) { return r !== primary; }));
-  var pools = Object.create(null), byName = Object.create(null), selected = Object.create(null);
-  order.forEach(function (r) { pools[r] = { names: [], seen: Object.create(null) }; });
-  function add(r, node) {
-    var pool = pools[r], key = node.server + ":" + node.port;
-    if (pool.names.length >= max || pool.seen[key]) return;
-    pool.seen[key] = true;
+  var pools = Object.create(null), byName = Object.create(null);
+  order.forEach(function (r) {
+    pools[r] = { names: [], seenHost: Object.create(null), seenRoute: Object.create(null), sameHostCandidates: [] };
+  });
+  function add(r, node, allowSameHost) {
+    var pool = pools[r], id = routeIdentity(node);
+    if (pool.names.length >= max || pool.seenRoute[id.routeKey]) return;
+    if (pool.seenHost[id.hostKey]) {
+      if (!allowSameHost) { pool.sameHostCandidates.push(node); return; }
+    } else {
+      pool.seenHost[id.hostKey] = true;
+    }
+    pool.seenRoute[id.routeKey] = true;
     pool.names.push(node.name);
   }
-  // 先处理显式白名单，再处理按名称稳定排序的候选；同一节点不能重复分到其他地区。
+  // 第一阶段：优先不同物理入口 (server:port) 与支持 UDP 的节点；白名单顺序始终优先。
   if (USER_CONFIG.jpNodePool.length) nodes.forEach(function (p) { byName[p.name] = p; });
   USER_CONFIG.jpNodePool.forEach(function (n) {
     var node = byName[n];
     if (!node) return;
     var detected = regionOf(n, primary);
     if (detected !== "" && detected !== primary) return;
-    add(primary, node);
+    add(primary, node, false);
   });
   var deferred = [];
   nodes.forEach(function (p) {
     var r = regionOf(p.name, primary);
     if (!r || (r === primary && !USER_CONFIG.allowAutoJpDiscovery)) return;
     if (USER_CONFIG.preferUDP && !prefersUdp(p)) deferred.push([r, p]);
-    else add(r, p);
+    else add(r, p, false);
   });
-  deferred.forEach(function (item) { add(item[0], item[1]); });
+  deferred.forEach(function (item) { add(item[0], item[1], false); });
+  // 第二阶段：若不同入口未满上限（例如单入口中转机场靠 SNI 区分落地），补充同入口不同路由标识的落地节点。
+  order.forEach(function (r) {
+    pools[r].sameHostCandidates.forEach(function (node) { add(r, node, true); });
+  });
   if (pools[primary].names.length < min) return null;
 
   var groups = [], choices = [];
   order.forEach(function (r) {
     var names = pools[r].names;
     if (r !== primary && names.length < 2) return;
-    names.forEach(function (n) { selected[n] = true; });
     choices.push(REGION_NAMES[r]);
     groups.push(setProbe({
-      name: REGION_NAMES[r], type: "fallback", hidden: true,
+      name: REGION_NAMES[r], type: "fallback",
       "empty-fallback": "REJECT", proxies: names,
     }, r !== primary));
   });
-  var others = nodes.filter(function (p) { return !selected[p.name]; }).map(function (p) { return p.name; });
-  if (others.length) {
+  // 「🎯 手动自选节点」保留全部合法海外节点（含日本等所有地区），让用户随时可手动指定任意单条线路。
+  var allManual = nodes.map(function (p) { return p.name; });
+  if (allManual.length) {
     choices.push(OTHER_GROUP);
-    groups.push(select(OTHER_GROUP, others));
+    groups.push(select(OTHER_GROUP, allManual));
   }
   // 锁区优先于统一模式。锁定地区不可用时，只封锁核心账号，严禁回落到日常选择器。
   var separate = USER_CONFIG.lockCoreAccounts || !USER_CONFIG.unifiedExit;
