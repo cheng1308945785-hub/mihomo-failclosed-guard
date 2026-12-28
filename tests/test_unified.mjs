@@ -6,15 +6,21 @@ import vm from "node:vm";
 import { spawnSync } from "node:child_process";
 
 const source = fs.readFileSync(new URL("../scripts/unified-mihomo.js", import.meta.url), "utf8");
-const CORE = "🛡️ 核心账号", MAIN = "🚀 海外统一出口", JP = "🇯🇵 日本自动故障转移", OTHER = "🎯 手动自选节点";
-const US = "🇺🇸 美国自动故障转移", SG = "🇸🇬 新加坡自动故障转移";
-const HK = "🇭🇰 香港自动故障转移", TW = "🇹🇼 台湾自动故障转移";
+const CORE = "🛡️ 核心账号", MAIN = "🚀 海外统一出口", OTHER = "🎯 手动自选节点";
+const JP = "🇯🇵 日本出口", US = "🇺🇸 美国出口", SG = "🇸🇬 新加坡出口", HK = "🇭🇰 香港出口", TW = "🇹🇼 台湾出口";
+const AUTO = {
+  [JP]: "⚡ 日本自动选优", [US]: "⚡ 美国自动选优", [SG]: "⚡ 新加坡自动选优",
+  [HK]: "⚡ 香港自动选优", [TW]: "⚡ 台湾自动选优",
+};
 const group = (cfg, name) => cfg["proxy-groups"].find(g => g.name === name);
 const http = (name, port, extra = {}) => ({ name, type: "http", server: "node.example", port, ...extra });
 const udp = (name, port) => http(name, port, {type: "socks5", udp: true});
 const a = http("JP01", 8001), b = udp("JP_02", 8002), c = udp("东京 03", 8003);
 const d = http("大阪 04", 8004), us = udp("USA01", 8005);
 const cases = new Map();
+
+// 在 Node 下也能防止重新引入 Boa 不兼容的空原型字典。
+assert.ok(!/Object\.create\s*\(\s*null\s*\)/.test(source), "Use plain objects for Boa");
 
 function build(proxies, fields = {}, options = {}) {
   const sandbox = {};
@@ -27,9 +33,18 @@ function build(proxies, fields = {}, options = {}) {
   assert.deepEqual(out["proxy-providers"], {});
   assert.equal(out.ipv6,false);
   assert.equal(out.dns.ipv6,false);
+  const names = new Set([...out.proxies, ...out["proxy-groups"]].map(p => p.name));
+  assert.equal(names.size, out.proxies.length + out["proxy-groups"].length);
+  if (group(out,MAIN)) {
+    assert.equal(out["proxy-groups"][0].name, MAIN);
+    assert.equal(group(out,MAIN).type, "select");
+    assert.equal(group(out,OTHER).type, "select");
+    assert.deepEqual(group(out,OTHER).proxies, out.proxies.map(p => p.name));
+  }
   for (const g of out["proxy-groups"]) {
     assert.equal(g["empty-fallback"], "REJECT");
     assert.ok(g.proxies.length && !g.proxies.includes("DIRECT"));
+    assert.ok(g.proxies.every(n => n === "REJECT" || names.has(n)), g.name);
     assert.ok(!g.use && !g["include-all"] && !g["include-all-providers"]);
   }
   // 所有代理规则都应紧跟完全相同的拒绝条件，避免继续匹配直连。
@@ -41,6 +56,24 @@ function build(proxies, fields = {}, options = {}) {
   if (!group(out,CORE)) assert.ok(!JSON.stringify(out).includes(CORE));
   return out;
 }
+
+// 自动池有顺序与数量上限；手选只要求全部列出、无重复，不依赖排序。
+function checkRegion(cfg, name, manual, pool = []) {
+  const selector = group(cfg,name);
+  const auto = group(cfg,AUTO[name]);
+  assert.equal(selector.type,"select");
+  assert.ok(!selector.hidden);
+  if (pool.length) {
+    assert.equal(selector.proxies[0],AUTO[name]);
+    assert.equal(auto.hidden,true);
+    assert.deepEqual(auto.proxies,pool);
+  } else {
+    assert.equal(auto,undefined);
+  }
+  assert.deepEqual(selector.proxies.slice(pool.length ? 1 : 0).sort(),manual.slice().sort());
+  return auto;
+}
+
 function lock(out) {
   assert.deepEqual(out.proxies, []);
   assert.deepEqual(out["rule-providers"], {});
@@ -58,9 +91,9 @@ const normal = build([us,d,c,b,a], {
   "sub-rules": {old:["MATCH,DIRECT"]}, dns: {"proxy-server-nameserver":["missing-hop"]},
 });
 cases.set("normal", normal);
-assert.deepEqual(normal["proxy-groups"].map(g => g.name), [MAIN, JP, OTHER]);
+assert.deepEqual(normal["proxy-groups"].filter(g => !g.hidden).map(g => g.name).sort(), [MAIN, JP, US, OTHER].sort());
 assert.equal(group(normal,CORE), undefined);
-assert.deepEqual(group(normal,MAIN).proxies, [JP,OTHER]);
+assert.deepEqual(group(normal,MAIN).proxies, [JP,US,OTHER]);
 assert.deepEqual(group(normal,OTHER).proxies, [a.name,b.name,us.name,c.name,d.name]);
 assert.equal(normal.listeners, undefined);
 assert.equal(normal["sub-rules"], undefined);
@@ -69,16 +102,36 @@ assert.equal(normal["rule-providers"].legacy, undefined);
 assert.equal(normal.tun, undefined);
 assert.equal(build([a,b],{tun:{enable:true,"strict-route":false}}).tun["strict-route"], true);
 assert.deepEqual(group(build([a,b]),OTHER).proxies, [a.name,b.name]);
-const fallback = group(normal,JP);
-assert.deepEqual(fallback.proxies, [b.name,c.name,a.name]);
-assert.equal(fallback.type,"fallback");
-assert.equal(fallback.lazy,false);
-assert.equal(fallback["expected-status"],"204");
-assert.equal(fallback.interval,180);
-assert.equal(fallback.timeout,3000);
-assert.equal(fallback.url,"https://www.gstatic.com/generate_204");
-assert.deepEqual(group(build([a,b,c,d,us]),JP),fallback);
-assert.deepEqual(group(build([a,b,c],{}, {jpNodePool:[c.name,a.name], allowAutoJpDiscovery:false}),JP).proxies,[c.name,a.name]);
+checkRegion(normal,US,[us.name]);
+const automatic = checkRegion(normal,JP,[a.name,b.name,c.name,d.name],[b.name,c.name,a.name,d.name]);
+assert.equal(automatic.type,"url-test");
+assert.equal(automatic.tolerance,80);
+assert.equal(automatic.lazy,false);
+assert.equal(automatic["expected-status"],"204");
+assert.equal(automatic.interval,180);
+assert.equal(automatic.timeout,3000);
+assert.equal(automatic.url,"https://www.gstatic.com/generate_204");
+assert.deepEqual(group(build([a,b,c,d,us]),AUTO[JP]),automatic);
+const listed = build([a,b,c],{}, {jpNodePool:[c.name,a.name], allowAutoJpDiscovery:false});
+checkRegion(listed,JP,[a.name,b.name,c.name],[c.name,a.name]);
+
+// 六条线路全部参与测速，超过上限的线路仍可直接手选。
+const seven = Array.from({length:7}, (_,i) => http("JP 0"+(i+1),8050+i));
+const jpNames = seven.map(p => p.name);
+const capped = build(seven);
+checkRegion(capped,JP,jpNames,jpNames.slice(0,6));
+cases.set("capped",capped);
+checkRegion(build([a,b],{}, {maxFailoverNodes:1}),JP,[a.name,b.name]);
+const tuned = build(seven.slice(0,6),{}, {urlTestTolerance:0,fallbackInterval:60,fallbackTimeout:2000});
+const six = checkRegion(tuned,JP,jpNames.slice(0,6),jpNames.slice(0,6));
+assert.equal(six.tolerance,0);
+assert.equal(six.interval,60);
+assert.equal(six.timeout,2000);
+const ordered = build([a,b,c,d,us],{}, {autoSelectMode:"fallback"});
+const fallback = checkRegion(ordered,JP,[a.name,b.name,c.name,d.name],automatic.proxies);
+const {tolerance, ...probe} = automatic;
+assert.deepEqual(fallback,{...probe,type:"fallback"});
+cases.set("fallback",ordered);
 
 // 默认所有需代理的新连接和海外 DNS 共用入口。
 assert.deepEqual(normal.rules.slice(-2),["MATCH,"+MAIN,"MATCH,REJECT"]);
@@ -114,53 +167,57 @@ cases.set("five-regions",five);
 assert.deepEqual(group(five,MAIN).proxies,[JP,US,SG,HK,TW,OTHER]);
 assert.equal(group(five,OTHER).proxies.length, all.length);
 assert.deepEqual(build(all.slice().reverse()),five);
-for (const name of [JP,US,SG,HK,TW]) {
-  const g=group(five,name);
-  assert.equal(g.type,"fallback");
-  assert.equal(g.hidden,undefined);
+for (const [name,pool] of [
+  [JP,[b.name,c.name,a.name]], [US,[us.name,"US 01"]], [SG,["狮城02","SG01"]],
+  [HK,["HKG02","香港01"]], [TW,["TW02","台湾01"]],
+]) {
+  const g=checkRegion(five,name,pool,pool);
+  assert.equal(g.type,"url-test");
+  assert.equal(g.tolerance,80);
   assert.equal(g.lazy,name!==JP);
   assert.equal(g.interval,180);
   assert.equal(g["expected-status"],"204");
-  assert.equal(g.proxies.length,name===JP?3:2);
 }
-assert.deepEqual(group(five,US).proxies,[us.name,"US 01"]);
-assert.deepEqual(group(build(all,{}, {preferUDP:false}),US).proxies,["US 01",us.name]);
+assert.deepEqual(group(build(all,{}, {preferUDP:false}),AUTO[US]).proxies,["US 01",us.name]);
 const useUS=build(all,{}, {defaultRegion:"US",maxFailoverNodes:2});
 assert.deepEqual(group(useUS,MAIN).proxies,[US,JP,SG,HK,TW,OTHER]);
-assert.equal(group(useUS,US).lazy,false);
-assert.equal(group(useUS,JP).lazy,true);
-assert.deepEqual(group(useUS,JP).proxies,[b.name,c.name]);
+assert.equal(group(useUS,AUTO[US]).lazy,false);
+assert.equal(checkRegion(useUS,JP,[a.name,b.name,c.name],[b.name,c.name]).lazy,true);
 cases.set("us-default",useUS);
 assert.deepEqual(group(build(all,{}, {minFailoverNodes:3}),MAIN).proxies,[JP,US,SG,HK,TW,OTHER]);
 // 默认 minFailoverNodes=1：只有 1 个日本节点时安全放行；彻底 0 个或显式 minFailoverNodes=2 时锁死。
-assert.deepEqual(group(build([a,...american]),JP).proxies,[a.name]);
+const oneJP=build([a,...american]);
+checkRegion(oneJP,JP,[a.name]);
+cases.set("one-primary",oneJP);
 cases.set("primary-short",lock(build([a,...american],{},{minFailoverNodes:2})));
 cases.set("primary-zero",lock(build([...american])));
 lock(build(all,{}, {defaultRegion:"ZZ"}));
 lock(build([a,b],{}, {minFailoverNodes:3}));
 lock(build([a,b],{}, {minJpNodes:3}));
 const single=build([a,b,taiwan[0],http("US-JP 01",8500)]);
-assert.deepEqual(group(single,MAIN).proxies,[JP,OTHER]);
+assert.deepEqual(group(single,MAIN).proxies,[JP,TW,OTHER]);
 assert.ok(group(single,OTHER).proxies.includes("US-JP 01") && group(single,OTHER).proxies.includes(taiwan[0].name) && group(single,OTHER).proxies.includes(a.name));
-assert.equal(group(single,TW),undefined);
+checkRegion(single,TW,[taiwan[0].name]);
+checkRegion(single,JP,[a.name,b.name],[b.name,a.name]);
 cases.set("sparse",single);
-// 同 server:port 但不同 SNI（单入口中转机场如 XFLTD）可正常组成多节点故障转移，而完全相同马甲仍会被去重。
+// 单入口中转同 server:port 不同 SNI 仍参与测速；完全相同的线路只在自动池去重。
 const relayNodes = [
   { name: "🇯🇵 日本 01", type: "anytls", server: "relay.example", port: 443, sni: "c1.relay.example", udp: true },
   { name: "🇯🇵 日本 02", type: "anytls", server: "relay.example", port: 443, sni: "c2.relay.example", udp: true },
   { name: "🇯🇵 日本 03", type: "anytls", server: "relay.example", port: 443, sni: "c3.relay.example", udp: true },
 ];
-assert.deepEqual(group(build(relayNodes),JP).proxies, ["🇯🇵 日本 01", "🇯🇵 日本 02", "🇯🇵 日本 03"]);
+const relayNames=relayNodes.map(p=>p.name);
+checkRegion(build(relayNodes),JP,relayNames,relayNames);
 const alias=build([a,b,taiwan[0],http("Taipei 02","8401",{server:"NODE.EXAMPLE."})]);
-assert.equal(group(alias,TW),undefined);
+checkRegion(alias,TW,[taiwan[0].name,"Taipei 02"]);
 assert.equal(group(alias,OTHER).proxies.length,4);
 const customPool=build([a,b,http("Spare",8510),http("JP-US",8511),us],{},{
   jpNodePool:["JP-US",us.name,"Spare",a.name],allowAutoJpDiscovery:false,
 });
-assert.deepEqual(group(customPool,JP).proxies,["Spare",a.name]);
+checkRegion(customPool,JP,["Spare",a.name,b.name],["Spare",a.name]);
 const customPattern=build([http("LabA",8520),http("LabB",8521),http("Lab-US",8522),http("US-JP",8523),us],{}, {autoRegionRegex:/Lab/g});
-assert.deepEqual(group(customPattern,JP).proxies,["LabA","LabB"]);
-assert.equal(group(customPattern,US),undefined);
+checkRegion(customPattern,JP,["LabA","LabB"],["LabA","LabB"]);
+checkRegion(customPattern,US,[us.name]);
 
 // 可选锁区独立于日常选择。指定地区无法成组时仅拒绝核心流量。
 const split=build(all,{}, {lockCoreAccounts:true});
@@ -182,9 +239,13 @@ for (const k of ["+.google.com","+.qwen.ai","rule-set:ai_domain","rule-set:googl
 cases.set("core-locked",split);
 const pinned=build(all,{}, {lockCoreAccounts:true,coreRegion:"SG"});
 assert.deepEqual(group(pinned,CORE).proxies,[SG]);
-assert.equal(group(pinned,SG).lazy,true);
+assert.equal(group(pinned,AUTO[SG]).lazy,true);
 cases.set("independent-core",pinned);
-const missing=build([a,b,taiwan[0]],{}, {lockCoreAccounts:true,coreRegion:"TW"});
+const oneCore=build([a,b,taiwan[0]],{}, {unifiedExit:false,coreRegion:"TW"});
+assert.deepEqual(group(oneCore,CORE).proxies,[TW]);
+checkRegion(oneCore,TW,[taiwan[0].name]);
+cases.set("one-core",oneCore);
+const missing=build([a,b],{}, {lockCoreAccounts:true,coreRegion:"TW"});
 assert.deepEqual(group(missing,CORE).proxies,["REJECT"]);
 assert.deepEqual(group(missing,MAIN).proxies,[JP,OTHER]);
 assert.ok(missing.rules.includes("RULE-SET,ai_domain,"+CORE));
@@ -197,13 +258,14 @@ for (const server of [""," ",null,"invalid host","bad:port","-host.example","loc
   bad.push(http("JP bad"+bad.length,9001,{server}));
 }
 for (const port of [0,65536,-1,1.5,"2x","",true,null,undefined]) bad.push(http("JP bad"+bad.length,port));
-for (const name of ["DIRECT","GLOBAL","REJECT","PASS-RULE","__proto__","JP 剩余流量","套餐到期",MAIN,CORE,OTHER,JP,US,SG,HK,TW]) bad.push(http(name,9999));
+for (const name of ["DIRECT","GLOBAL","REJECT","PASS-RULE","__proto__","constructor","prototype",
+  "JP 剩余流量","套餐到期",MAIN,CORE,OTHER,JP,US,SG,HK,TW,...Object.values(AUTO)]) bad.push(http(name,9999));
 const filtered=build([...bad,a,b]);
 assert.deepEqual(filtered.proxies.map(p=>p.name),[a.name,b.name]);
 cases.set("filtered",filtered);
 cases.set("alias-direct",lock(build([a,{name:"JP other",type:"direct",udp:true}],{},{minFailoverNodes:2})));
 cases.set("same-endpoint",lock(build([a,http("JP next","8001",{server:"NODE.EXAMPLE."})],{},{minFailoverNodes:2})));
-assert.deepEqual(group(build([a,b,udp("JP00",8001)]),JP).proxies,["JP00",b.name]);
+checkRegion(build([a,b,udp("JP00",8001)]),JP,["JP00",a.name,b.name],["JP00",b.name]);
 // RFC 3849 文档专用网段。压缩写法不能用来重复计数。
 lock(build([{...a,server:"2001:db8::2"},{...b,server:"2001:db8:0:0:0:0:0:02",port:a.port}],{},{minFailoverNodes:2}));
 cases.set("duplicate-name",lock(build([a,b,{...b,port:9999}],{},{minFailoverNodes:2})));
@@ -212,7 +274,7 @@ for (const [region,labels] of [["JP",["JP01","JP_02","东京","大阪","Japan05"
   ["US",["US01","美西","美国","Los Angeles","SFO02"]],["SG",["SG01","新加坡","狮城","Singapore02"]],
   ["HK",["HK01","香港","HKG02","Hong Kong","🇭🇰 03"]],["TW",["TW01","台湾","臺灣","Taipei","台北","🇹🇼 02"]]]) {
   const cfg=build(labels.map((n,i)=>http(n,9100+i)),{}, {preferredRegion:region,maxAutoFailoverNodes:10});
-  assert.deepEqual(cfg["proxy-groups"].find(g=>g.type==="fallback").proxies,labels.slice().sort());
+  checkRegion(cfg,{JP,US,SG,HK,TW}[region],labels,labels.slice().sort());
   cases.set("region-"+region,cfg);
 }
 const custom = build([a,b], {mode:"global"}, {enableAdBlock:false,blockGoogleQuic:false,strictBrowserWebRtc:false,extraProxyProcesses:["forced.exe"]});
@@ -230,6 +292,14 @@ cases.set("empty",lock(build([])));
 // 节点本身也能作为 dialer。嵌套组不保留 DIRECT、动态扩展或绕过规则的入口。
 const hop=http("Transit", 9200);
 const via = (p,ref) => ({...p,"dialer-proxy":ref});
+// 普通对象的原型成员不能被误认为节点；同名的真实节点和组仍可正确解析。
+for (const missingName of ["toString","hasOwnProperty","__proto__"]) lock(build([via(a,missingName)]));
+const ownNames=build([via(a,"hasOwnProperty"),http("toString",9201)],{
+  "proxy-groups":[{name:"hasOwnProperty",type:"select",proxies:["toString","valueOf"]}],
+});
+assert.deepEqual(group(ownNames,"hasOwnProperty").proxies,["toString"]);
+assert.deepEqual(group(ownNames,OTHER).proxies,[a.name,"toString"]);
+lock(build([http("Spare",9202)],{}, {jpNodePool:["toString"],allowAutoJpDiscovery:false}));
 const chain = {"proxy-groups":[
   {name:"Outer",type:"select",proxies:["Inner","DIRECT"],"include-all":true},
   {name:"Inner",type:"fallback",proxies:["DIRECT",hop.name],use:["missing-hop"]},
@@ -254,7 +324,7 @@ cases.set("lockdown",lock(build([via(a,"Outer"),hop],{
   dns:{"proxy-server-nameserver":["missing-hop"]}, listeners:[{proxy:"missing-hop"}],
   "sub-rules":{old:["MATCH,missing-hop"]}, "rule-providers":{old:{}}, profile:{"store-selected":true},
 },{minFailoverNodes:2})));
-console.log("v2.3 JS regression checks passed.");
+console.log("v2.4 JS regression checks passed.");
 
 // 可选的真实内核校验。所有节点均为保留的示例域名，不读取用户配置。
 const coreFlag = process.argv.indexOf("--core");

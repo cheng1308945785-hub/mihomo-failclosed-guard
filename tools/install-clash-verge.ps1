@@ -124,7 +124,7 @@ if ($profiles -notmatch '(?m)^[ \t]*-[ \t]+uid:[ \t]*Script[ \t]*\r?$(?:(?!\r?\n
     throw '未找到标准全局 Script.js 映射，拒绝写入其他订阅的脚本。'
 }
 $js = [IO.File]::ReadAllText($source, $utf8)
-if ($js -notmatch 'Mihomo Fail-Closed Guard v2\.[23]\b' -or $js -notmatch 'function main\(') { throw '脚本文件不完整。' }
+if ($js -notmatch 'Mihomo Fail-Closed Guard v2\.[2-9]\b' -or $js -notmatch 'function main\(') { throw '脚本文件不完整。' }
 $beforeBase = [IO.File]::ReadAllText($base, $utf8)
 $beforeVerge = [IO.File]::ReadAllText($verge, $utf8)
 $afterBase = Set-VergeScalar $beforeBase 'ipv6' 'false'

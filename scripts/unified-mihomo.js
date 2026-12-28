@@ -1,5 +1,5 @@
-/* Mihomo Fail-Closed Guard v2.3 · Windows / Android 共用全局覆写
- * 日常切换「🚀 海外统一出口」：默认自动故障转移，也可随时切「🎯 手动自选节点」任选单条线路（含日本）。
+/* Mihomo Fail-Closed Guard v2.4 · Windows / Android 共用全局覆写
+ * 在「🚀 海外统一出口」选地区，在地区内选「⚡ 自动选优」或直接固定一条线路。
  * 优先独立入口，同时兼容单入口中转机场（同 server:port 不同 SNI/path）；0 可用节点时自动锁死拒绝直连。
  */
 var REGION_PATTERNS = {
@@ -10,8 +10,12 @@ var REGION_PATTERNS = {
   TW: /台湾|台灣|臺灣|台北|臺北|台中|臺中|高雄|新北|🇹🇼|(?:^|[^a-z])(?:tw|twn|tpe|taiwan|taipei|kaohsiung)(?![a-z])/i,
 };
 var REGION_NAMES = {
-  JP: "🇯🇵 日本自动故障转移", US: "🇺🇸 美国自动故障转移", SG: "🇸🇬 新加坡自动故障转移",
-  HK: "🇭🇰 香港自动故障转移", TW: "🇹🇼 台湾自动故障转移",
+  JP: "🇯🇵 日本出口", US: "🇺🇸 美国出口", SG: "🇸🇬 新加坡出口",
+  HK: "🇭🇰 香港出口", TW: "🇹🇼 台湾出口",
+};
+var AUTO_NAMES = {
+  JP: "⚡ 日本自动选优", US: "⚡ 美国自动选优", SG: "⚡ 新加坡自动选优",
+  HK: "⚡ 香港自动选优", TW: "⚡ 台湾自动选优",
 };
 var REGIONS = Object.keys(REGION_NAMES);
 
@@ -24,15 +28,16 @@ var USER_CONFIG = {
   lockCoreAccounts: false,
   coreRegion: "JP",
 
-  // 3. 默认地区至少 1 个合法节点即可安全运行（0 个才锁死）；有 2~3 个自动故障转移。
-  //    如强制要求必须有备胎才放行，可改为 2。其他地区至少 2 个节点才建立自动故障转移组。
+  // 3. 默认地区候选数低于下限时锁死。各地区有 2 个候选才启用自动组，手选不限数量。
   minFailoverNodes: 1,
-  maxFailoverNodes: 3,
+  maxFailoverNodes: 6,
+  autoSelectMode: "url-test",  // 按延迟选优；改为 "fallback" 则按固定顺序选首个健康节点
+  urlTestTolerance: 80,        // 毫秒，仅 url-test 生效，减少因小幅波动而切换
   preferUDP: true,
 
   // 4. 可选的默认地区白名单，顺序优先。保留旧字段名，按当前默认地区生效。
   jpNodePool: [],
-  allowAutoJpDiscovery: true,   // false 时默认地区仅使用白名单
+  allowAutoJpDiscovery: true,   // false 时仅白名单进入默认地区自动池，仍可手选其他地区内节点
   autoRegionRegex: null,       // 自定义默认地区匹配；跨地区歧义名称仍留给手选
 
   // 5. 功能开关
@@ -83,7 +88,7 @@ var USER_CONFIG = {
     "com.google.android.webview",
   ],
 
-  // 12. 故障转移健康检查参数
+  // 12. 两种自动模式共用的健康检查参数
   fallbackUrl: "https://www.gstatic.com/generate_204",
   fallbackInterval: 180,
   fallbackTimeout: 3000,
@@ -109,11 +114,15 @@ function has(list, value) {
   return list.indexOf(value) >= 0;
 }
 
+function owns(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function validProxyName(name) {
   if (typeof name !== "string" || !name.trim() || name !== name.trim() || /[\x00-\x1f]/.test(name)) return false;
   if (/^(DIRECT|REJECT|REJECT-DROP|PASS|PASS-RULE|COMPATIBLE|GLOBAL|DNS|RE-MATCH|REMATCH|__proto__|constructor|prototype)$/i.test(name)) return false;
   if (has([CORE_GROUP, MAIN_GROUP, OTHER_GROUP, LOCKDOWN_GROUP, PROVIDER_LOCK], name)) return false;
-  if (REGIONS.some(function (r) { return REGION_NAMES[r] === name; })) return false;
+  if (REGIONS.some(function (r) { return REGION_NAMES[r] === name || AUTO_NAMES[r] === name; })) return false;
   return !/(剩余流量|套餐到期|官网|防失联|大量节点|通知|公告|手动更新|重置|续费|测试节点|维护)/i.test(name);
 }
 
@@ -277,9 +286,10 @@ function prefersUdp(p) {
 
 // 节点和组共用一个名字空间。循环、缺失或只剩 DIRECT 的前置链不能直接删掉前置后继续使用。
 function cleanGraph(source, upstream) {
-  var nodes = Object.create(null), groups = Object.create(null), counts = Object.create(null);
+  var nodes = {}, groups = {}, counts = {};
   source.concat(upstream).forEach(function (item) {
-    if (item && typeof item.name === "string") counts[item.name] = (counts[item.name] || 0) + 1;
+    if (!item || typeof item.name !== "string" || item.name === "__proto__") return;
+    counts[item.name] = owns(counts, item.name) ? counts[item.name] + 1 : 1;
   });
   source.forEach(function (p) {
     var node = cleanProxy(p);
@@ -289,22 +299,24 @@ function cleanGraph(source, upstream) {
     if (g && validProxyName(g.name) && counts[g.name] === 1 &&
         /^(select|url-test|fallback|load-balance)$/.test(g.type) && Array.isArray(g.proxies)) groups[g.name] = g;
   });
-  var state = Object.create(null), kept = [];
+  var state = {}, kept = [];
   function visit(name, depth) {
     if (typeof name !== "string" || depth > 32) return false;
-    if (state[name]) return state[name] === "ok";
+    if (owns(state, name)) return state[name] === "ok";
+    var node = owns(nodes, name) ? nodes[name] : null;
+    var group = owns(groups, name) ? groups[name] : null;
+    if (!node && !group) return false;
     state[name] = "checking";
-    var node = nodes[name], group = groups[name];
     if (node) {
       if (node["dialer-proxy"] !== undefined && !visit(node["dialer-proxy"], depth + 1)) return false;
-    } else if (group) {
+    } else {
       var refs = group.proxies.filter(function (n) { return visit(n, depth + 1); });
       if (!refs.length) return false;
       // 重建依赖组，避免 use、include-all 或未审查的默认选项重新引入出站。
       var safe = { name: name, type: group.type, hidden: true, proxies: refs, "empty-fallback": "REJECT" };
       if (safe.type !== "select") setProbe(safe, true);
       kept.push(safe);
-    } else return false;
+    }
     state[name] = "ok";
     return true;
   }
@@ -341,14 +353,14 @@ function regionalGroups(nodes, primary) {
   var max = USER_CONFIG.maxAutoFailoverNodes || USER_CONFIG.maxFailoverNodes;
   if (!(min >= 1 && min % 1 === 0 && max >= min && max % 1 === 0)) return null;
   var order = [primary].concat(REGIONS.filter(function (r) { return r !== primary; }));
-  var pools = Object.create(null), byName = Object.create(null);
+  var pools = {}, byName = {};
   order.forEach(function (r) {
-    pools[r] = { names: [], seenHost: Object.create(null), seenRoute: Object.create(null), sameHostCandidates: [] };
+    pools[r] = { manual: [], names: [], seenHost: {}, seenRoute: {}, sameHostCandidates: [] };
   });
   function add(r, node, allowSameHost) {
     var pool = pools[r], id = routeIdentity(node);
-    if (pool.names.length >= max || pool.seenRoute[id.routeKey]) return;
-    if (pool.seenHost[id.hostKey]) {
+    if (pool.names.length >= max || owns(pool.seenRoute, id.routeKey)) return;
+    if (owns(pool.seenHost, id.hostKey)) {
       if (!allowSameHost) { pool.sameHostCandidates.push(node); return; }
     } else {
       pool.seenHost[id.hostKey] = true;
@@ -359,16 +371,21 @@ function regionalGroups(nodes, primary) {
   // 第一阶段：优先不同物理入口 (server:port) 与支持 UDP 的节点；白名单顺序始终优先。
   if (USER_CONFIG.jpNodePool.length) nodes.forEach(function (p) { byName[p.name] = p; });
   USER_CONFIG.jpNodePool.forEach(function (n) {
+    if (typeof n !== "string" || !owns(byName, n)) return;
     var node = byName[n];
-    if (!node) return;
     var detected = regionOf(n, primary);
     if (detected !== "" && detected !== primary) return;
+    // 白名单可指定无地区标签的节点；有标签的统一在下方加入手选列表。
+    if (detected === "") pools[primary].manual.push(n);
     add(primary, node, false);
+    delete byName[n];
   });
   var deferred = [];
   nodes.forEach(function (p) {
     var r = regionOf(p.name, primary);
-    if (!r || (r === primary && !USER_CONFIG.allowAutoJpDiscovery)) return;
+    if (!r) return;
+    pools[r].manual.push(p.name);
+    if (r === primary && !USER_CONFIG.allowAutoJpDiscovery) return;
     if (USER_CONFIG.preferUDP && !prefersUdp(p)) deferred.push([r, p]);
     else add(r, p, false);
   });
@@ -379,15 +396,26 @@ function regionalGroups(nodes, primary) {
   });
   if (pools[primary].names.length < min) return null;
 
-  var groups = [], choices = [];
+  var groups = [], choices = [], automatic = [];
+  var mode = USER_CONFIG.autoSelectMode === "fallback" ? "fallback" : "url-test";
   order.forEach(function (r) {
-    var names = pools[r].names;
-    if (r !== primary && names.length < 2) return;
+    var names = pools[r].names, manual = pools[r].manual;
+    if (!manual.length) return;
+    if (names.length >= 2) {
+      var auto = {
+        name: AUTO_NAMES[r], type: mode, hidden: true,
+        "empty-fallback": "REJECT", proxies: names,
+      };
+      if (mode === "url-test") auto.tolerance = USER_CONFIG.urlTestTolerance;
+      automatic.push(setProbe(auto, r !== primary));
+      manual.unshift(auto.name);
+    } else if (names.length === 1 && manual[0] !== names[0]) {
+      // 仅一个候选时直接首选它，仍保留同地区的别名及其他手选节点。
+      manual.splice(manual.indexOf(names[0]), 1);
+      manual.unshift(names[0]);
+    }
     choices.push(REGION_NAMES[r]);
-    groups.push(setProbe({
-      name: REGION_NAMES[r], type: "fallback",
-      "empty-fallback": "REJECT", proxies: names,
-    }, r !== primary));
+    groups.push(select(REGION_NAMES[r], manual));
   });
   // 「🎯 手动自选节点」保留全部合法海外节点（含日本等所有地区），让用户随时可手动指定任意单条线路。
   var allManual = nodes.map(function (p) { return p.name; });
@@ -398,11 +426,11 @@ function regionalGroups(nodes, primary) {
   // 锁区优先于统一模式。锁定地区不可用时，只封锁核心账号，严禁回落到日常选择器。
   var separate = USER_CONFIG.lockCoreAccounts || !USER_CONFIG.unifiedExit;
   if (separate) {
-    var target = REGION_NAMES[USER_CONFIG.coreRegion];
+    var target = owns(REGION_NAMES, USER_CONFIG.coreRegion) ? REGION_NAMES[USER_CONFIG.coreRegion] : null;
     groups.unshift(select(CORE_GROUP, [has(choices, target) ? target : "REJECT"]));
   }
   groups.unshift(select(MAIN_GROUP, choices));
-  return { groups: groups, coreTarget: separate ? CORE_GROUP : MAIN_GROUP };
+  return { groups: groups.concat(automatic), coreTarget: separate ? CORE_GROUP : MAIN_GROUP };
 }
 
 function setProbe(group, lazy) {
