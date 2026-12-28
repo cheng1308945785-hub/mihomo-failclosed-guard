@@ -205,8 +205,28 @@ function buildRules(coreTarget) {
   return rules;
 }
 
-function makeDns(lockName, coreTarget) {
+function sanitizeProxyDns(list) {
+  if (!Array.isArray(list) || !list.length) return null;
+  var out = [], seen = {};
+  list.forEach(function (item) {
+    if (typeof item !== "string") return;
+    var s = item.trim();
+    if (!s || /[\s\x00-\x1f]/.test(s)) return;
+    var hash = s.indexOf("#");
+    var base = hash >= 0 ? s.slice(0, hash) : s;
+    var isUrl = /^(https|tls|quic|tcp|udp):\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/[^\s#]*)?$/i.test(base);
+    var isIp = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?::\d{1,5})?$/.test(base);
+    if (!isUrl && !isIp) return;
+    // 只允许解析节点域名走 DIRECT，绝不允许订阅塞入任意代理组或非法后缀。
+    var normalized = base + "#DIRECT";
+    if (!owns(seen, normalized)) { seen[normalized] = true; out.push(normalized); }
+  });
+  return out.length ? out : null;
+}
+
+function makeDns(lockName, coreTarget, upstreamProxyDns) {
   var direct = ["https://dns.alidns.com/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"];
+  var proxyDns = (!lockName && sanitizeProxyDns(upstreamProxyDns)) || direct;
   function through(group) {
     return ["https://cloudflare-dns.com/dns-query#" + group, "https://dns.google/dns-query#" + group];
   }
@@ -226,7 +246,7 @@ function makeDns(lockName, coreTarget) {
     enable: true, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
     "respect-rules": true, ipv6: !USER_CONFIG.disableIpv6, "use-hosts": true,
     "use-system-hosts": false, "cache-algorithm": "arc",
-    "proxy-server-nameserver": direct, "direct-nameserver": direct,
+    "proxy-server-nameserver": proxyDns, "direct-nameserver": direct,
     nameserver: nameservers, "default-nameserver": ["system"], "nameserver-policy": policy,
     "fake-ip-filter": [
       "*.lan", "*.local", "*.localhost", "localhost",
@@ -485,7 +505,8 @@ function main(config, profileName) {
     out["proxy-groups"] = routing.groups.concat(graph.groups);
     out.rules = buildRules(routing.coreTarget);
   }
-  out.dns = makeDns(locked ? lockName : null, routing && routing.coreTarget);
+  var upstreamProxyDns = config.dns && typeof config.dns === "object" ? config.dns["proxy-server-nameserver"] : null;
+  out.dns = makeDns(locked ? lockName : null, routing && routing.coreTarget, upstreamProxyDns);
   out.ipv6 = !USER_CONFIG.disableIpv6;
   out["geodata-loader"] = "memconservative";
   out["find-process-mode"] = "strict";
