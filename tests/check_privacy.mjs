@@ -14,7 +14,7 @@ const checks = [
   ["email", /[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/],
 ];
 // 仅豁免脚本内固定的 RFC 私网、共享、回环、文档和 Fake-IP 网段，不豁免任意内网地址。
-const networks = new Set(["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10","127.0.0.0/8","198.18.0.1/16"]);
+const networks = new Set(["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10","127.0.0.0/8","198.18.0.1/16","223.5.5.5","119.29.29.29"]);
 const hosts = new Set(["github.com","raw.githubusercontent.com","wiki.metacubex.one","cdn.jsdelivr.net",
   "testingcf.jsdelivr.net","www.gstatic.com","dns.alidns.com","doh.pub","cloudflare-dns.com","dns.google","node.example"]);
 function scan(line) {

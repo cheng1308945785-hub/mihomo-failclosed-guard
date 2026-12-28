@@ -247,7 +247,7 @@ function makeDns(lockName, coreTarget, upstreamProxyDns) {
     "respect-rules": true, ipv6: !USER_CONFIG.disableIpv6, "use-hosts": true,
     "use-system-hosts": false, "cache-algorithm": "arc",
     "proxy-server-nameserver": proxyDns, "direct-nameserver": direct,
-    nameserver: nameservers, "default-nameserver": ["system"], "nameserver-policy": policy,
+    nameserver: nameservers, "default-nameserver": ["223.5.5.5", "119.29.29.29"], "nameserver-policy": policy,
     "fake-ip-filter": [
       "*.lan", "*.local", "*.localhost", "localhost",
       "time.*.com", "ntp.*.com", "+.pool.ntp.org", "+.msftconnecttest.com", "+.msftncsi.com", "+.apple.com",
